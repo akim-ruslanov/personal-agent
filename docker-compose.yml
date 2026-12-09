@@ -6,5 +6,8 @@ services:
       - .env
     environment:
       DATABASE_PATH: /app/data/agent.db
+      AGY_BIN: agy
     volumes:
       - ./data:/app/data
+      - ${HOME}/.local/bin/agy:/usr/local/bin/agy:ro
+      - ${HOME}/.gemini/antigravity-cli:/root/.gemini/antigravity-cli

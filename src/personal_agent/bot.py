@@ -206,7 +206,7 @@ class PersonalAgentBot(discord.Client):
     ) -> AgentDecision | None:
         history = self.db.get_chat_history(
             message.channel.id,
-            limit=self.settings.gemini_history_limit,
+            limit=self.settings.agy_history_limit,
         )
         thread_items = (
             list(self.db.get_seen_items(thread_job.id).values())
@@ -223,15 +223,15 @@ class PersonalAgentBot(discord.Client):
                 thread_items=thread_items,
             )
         except LLMError as exc:
-            await message.reply(f"I couldn't reach Gemini API right now:\n`{exc}`")
+            await message.reply(f"I couldn't reach `agy` CLI right now:\n`{exc}`")
             return None
 
-        if self.settings.gemini_history_limit > 0:
+        if self.settings.agy_history_limit > 0:
             self.db.append_chat_turn(
                 message.channel.id,
                 user_text=content,
                 model_text=decision.reply,
-                max_messages=self.settings.gemini_history_limit * 2,
+                max_messages=self.settings.agy_history_limit * 2,
             )
         return decision
 

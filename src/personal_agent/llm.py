@@ -1,20 +1,18 @@
-"""Direct Gemini REST API client (via httpx) with native JSON mode and multi-turn history."""
+"""Antigravity CLI (`agy`) backend using headless JSON mode + SQLite multi-turn history."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import shutil
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
-
-import httpx
 
 from personal_agent.config import Settings
 from personal_agent.db import ChatMessage, Job, SeenItem
 
 logger = logging.getLogger(__name__)
-
-GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 ActionName = Literal[
     "create_job",
@@ -30,13 +28,14 @@ VALID_ACTIONS: frozenset[str] = frozenset(get_args(ActionName))
 
 
 class LLMError(RuntimeError):
-    """Raised when the Gemini API request or response parsing fails."""
+    """Raised when the `agy` CLI invocation or response parsing fails."""
 
 
 @dataclass(frozen=True)
 class LLMStatus:
     model: str
     ready: bool
+    binary: str
 
 
 @dataclass(frozen=True)
@@ -51,8 +50,13 @@ class AgentDecision:
     job_id: int | None = None
 
 
+def _format_exception(exc: Exception) -> str:
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
 def extract_json_object(text: str) -> dict[str, Any]:
-    """Extract the first valid JSON object from raw text or markdown using stdlib raw_decode."""
+    """Extract the decision JSON object from `agy --output-format json` or raw model text."""
     cleaned = text.strip()
     if not cleaned:
         raise ValueError("Empty LLM response")
@@ -69,10 +73,32 @@ def extract_json_object(text: str) -> dict[str, Any]:
             pos = idx + 1
             continue
         if isinstance(parsed, dict):
-            return parsed
+            return _unwrap_envelope(parsed)
         pos = idx + 1
 
     raise ValueError(f"Could not find a valid JSON object in response: {cleaned[:200]!r}")
+
+
+def _unwrap_envelope(parsed: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap `agy --output-format json` envelope fields (`structured_output`, `response`, `result`)."""
+    if "action" in parsed:
+        return parsed
+
+    structured = parsed.get("structured_output")
+    if isinstance(structured, dict):
+        return structured
+
+    for field in ("response", "result"):
+        inner = parsed.get(field)
+        if isinstance(inner, str) and inner.strip():
+            return extract_json_object(inner)
+
+    status = str(parsed.get("status") or "").upper()
+    if status and status not in {"SUCCESS", "OK"}:
+        detail = parsed.get("error") or parsed.get("message") or status
+        raise RuntimeError(f"agy returned status={status}: {detail}")
+
+    return parsed
 
 
 def _format_context_block(
@@ -115,12 +141,24 @@ def _format_context_block(
     return "\n".join(lines)
 
 
-def build_system_prompt(
+def _format_history_block(history: list[ChatMessage] | None) -> str:
+    if not history:
+        return ""
+    lines = ["Recent conversation in this channel/thread:"]
+    for msg in history:
+        speaker = "Assistant" if msg.role == "model" else "User"
+        lines.append(f"- {speaker}: {msg.content}")
+    return "\n".join(lines) + "\n\n"
+
+
+def build_prompt(
     *,
+    user_message: str,
     skill_descriptions: str,
     jobs: list[Job],
     thread_job_id: int | None,
     default_interval_minutes: int,
+    history: list[ChatMessage] | None = None,
     thread_items: list[SeenItem] | None = None,
 ) -> str:
     actions_union = " | ".join(f'"{a}"' for a in get_args(ActionName))
@@ -129,8 +167,11 @@ def build_system_prompt(
         thread_job_id=thread_job_id,
         thread_items=thread_items,
     )
+    history_block = _format_history_block(history)
+
     return f"""You are a concise personal workflow agent controlled via Discord.
-Your job is to interpret the user's message and return ONLY a single valid JSON object (no prose outside JSON).
+Interpret the user's message and reply with ONLY a single valid JSON object (no prose outside JSON).
+Do NOT run shell commands, call tools, or inspect local files; answer strictly from the context below.
 
 Return schema:
 {{
@@ -156,42 +197,27 @@ Available skills:
 
 Current context:
 {context_block}
+
+{history_block}Latest user message:
+{user_message}
 """
 
 
-def _extract_gemini_text(body: dict[str, Any]) -> str:
-    candidates = body.get("candidates")
-    if not isinstance(candidates, list) or not candidates:
-        block_reason = (body.get("promptFeedback") or {}).get("blockReason")
-        raise ValueError(f"Gemini returned no candidates (blockReason={block_reason!r})")
-    parts = (candidates[0].get("content") or {}).get("parts") or []
-    texts = [str(p["text"]) for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)]
-    combined = "".join(texts).strip()
-    if not combined:
-        raise ValueError("Gemini returned an empty response")
-    return combined
-
-
 class LLMRouter:
-    """Calls the Gemini REST API directly using httpx."""
+    """Invokes local Antigravity CLI (`agy`) in headless JSON print mode."""
 
-    def __init__(
-        self,
-        settings: Settings,
-        http_client: httpx.AsyncClient | None = None,
-    ) -> None:
+    def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self._external_client = http_client is not None
-        self._client = http_client or httpx.AsyncClient(timeout=settings.gemini_timeout_seconds)
 
     async def close(self) -> None:
-        if not self._external_client:
-            await self._client.aclose()
+        return
 
     def status(self) -> LLMStatus:
+        resolved = shutil.which(self.settings.agy_bin)
         return LLMStatus(
-            model=self.settings.gemini_model,
-            ready=bool(self.settings.gemini_api_key),
+            model=self.settings.agy_model or "default",
+            ready=resolved is not None,
+            binary=resolved or self.settings.agy_bin,
         )
 
     async def decide(
@@ -204,67 +230,77 @@ class LLMRouter:
         history: list[ChatMessage] | None = None,
         thread_items: list[SeenItem] | None = None,
     ) -> AgentDecision:
-        if not self.settings.gemini_api_key:
-            raise LLMError("GEMINI_API_KEY is not configured.")
-
-        system_prompt = build_system_prompt(
+        prompt = build_prompt(
+            user_message=user_message,
             skill_descriptions=skill_descriptions,
             jobs=jobs,
             thread_job_id=thread_job_id,
             default_interval_minutes=self.settings.default_interval_minutes,
+            history=history,
             thread_items=thread_items,
         )
 
-        contents: list[dict[str, Any]] = [
-            {
-                "role": "model" if msg.role == "model" else "user",
-                "parts": [{"text": msg.content}],
-            }
-            for msg in (history or [])
-        ]
-        contents.append({"role": "user", "parts": [{"text": user_message}]})
-
-        url = f"{GEMINI_API_BASE}/models/{self.settings.gemini_model}:generateContent"
-        payload = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "generationConfig": {
-                "temperature": 0.1,
-                "responseMimeType": "application/json",
-            },
-        }
-
         try:
-            response = await self._client.post(
-                url,
-                headers={
-                    "x-goog-api-key": self.settings.gemini_api_key,
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=self.settings.gemini_timeout_seconds,
-            )
-            if response.is_error:
-                detail = self._extract_error_detail(response)
-                raise RuntimeError(f"HTTP {response.status_code}: {detail}")
-            text = _extract_gemini_text(response.json())
-            raw = extract_json_object(text)
+            stdout = await self._run_agy(prompt)
+            raw = extract_json_object(stdout)
         except Exception as exc:
-            logger.error("Gemini API call failed: %s", exc)
-            raise LLMError(f"Gemini API failed: {exc}") from exc
+            detail = _format_exception(exc)
+            logger.error("agy CLI call failed: %s", detail, exc_info=True)
+            raise LLMError(f"agy CLI failed: {detail}") from exc
 
-        return self._parse_decision(raw, provider=self.settings.gemini_model)
+        model_label = self.settings.agy_model or "default"
+        return self._parse_decision(raw, provider=f"agy ({model_label})")
 
-    @staticmethod
-    def _extract_error_detail(response: httpx.Response) -> str:
+    async def _run_agy(self, prompt: str) -> str:
+        timeout_secs = max(5, int(self.settings.agy_timeout_seconds))
+        cmd = [
+            self.settings.agy_bin,
+            "-p",
+            prompt,
+            "--output-format",
+            "json",
+            "--mode",
+            "plan",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{timeout_secs}s",
+        ]
+        if self.settings.agy_model:
+            cmd.extend(["--model", self.settings.agy_model])
+        if self.settings.agy_effort:
+            cmd.extend(["--effort", self.settings.agy_effort])
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
         try:
-            body = response.json()
-            err = body.get("error")
-            if isinstance(err, dict) and err.get("message"):
-                return str(err["message"])
-        except Exception:
-            pass
-        return response.text[:300].strip() or "unknown error"
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(),
+                timeout=self.settings.agy_timeout_seconds + 10.0,
+            )
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            partial_out, partial_err = await proc.communicate()
+            detail = (
+                partial_err.decode("utf-8", errors="replace").strip()
+                or partial_out.decode("utf-8", errors="replace").strip()
+            )
+            suffix = f" | output: {detail[:300]}" if detail else ""
+            raise TimeoutError(
+                f"agy CLI timed out after {self.settings.agy_timeout_seconds:.0f}s{suffix}"
+            ) from exc
+
+        stdout = stdout_bytes.decode("utf-8", errors="replace").strip()
+        stderr = stderr_bytes.decode("utf-8", errors="replace").strip()
+
+        if proc.returncode != 0:
+            detail = stderr or stdout or f"exit code {proc.returncode}"
+            raise RuntimeError(f"exited with {proc.returncode}: {detail[:300]}")
+
+        return stdout
 
     def _parse_decision(self, raw: dict[str, Any], *, provider: str) -> AgentDecision:
         raw_action = str(raw.get("action", "chat")).strip()

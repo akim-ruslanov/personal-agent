@@ -14,7 +14,7 @@ HELP_TEXT = (
     "Just write in plain English (e.g. *\"watch craigslist bikes in seattle under $400 "
     "and alert me on new listings or price drops\"*).\n\n"
     "**Quick commands (no LLM needed):**\n"
-    "- `!status` — bot health, Gemini model, and next scheduled run\n"
+    "- `!status` — bot health, agy CLI status, and next scheduled run\n"
     "- `!jobs` — list all workflows\n"
     "- `!check [id]` — run a workflow now (defaults to this thread)\n"
     "- `!pause [id]` / `!resume [id]` — pause or resume a workflow\n"
@@ -131,9 +131,9 @@ def format_jobs_list(db: Database, registry: SkillRegistry) -> str:
 
 def format_status(db: Database, llm_status: LLMStatus) -> str:
     llm_state = (
-        f"ready (`{llm_status.model}`)"
+        f"ready (`{llm_status.model}`, `{llm_status.binary}`)"
         if llm_status.ready
-        else f"not configured (`{llm_status.model}`)"
+        else f"binary not found (`{llm_status.binary}`)"
     )
     jobs = db.list_jobs()
     active_jobs = [j for j in jobs if j.enabled]
@@ -154,7 +154,7 @@ def format_status(db: Database, llm_status: LLMStatus) -> str:
 
     lines = [
         "**Personal Agent Status**",
-        f"- Gemini API: {llm_state}",
+        f"- Antigravity CLI (`agy`): {llm_state}",
         f"- Workflows: **{len(active_jobs)}** active, **{len(paused_jobs)}** paused, **{len(failing_jobs)}** with errors",
         f"- Next run: {next_run_text}",
     ]

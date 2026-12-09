@@ -1,8 +1,8 @@
-"""Tests for direct Gemini REST API client, JSON extraction, and multi-turn history."""
+"""Tests for Antigravity CLI (`agy`) backend, JSON extraction, and multi-turn prompt building."""
 
 import json
+import sys
 
-import httpx
 import pytest
 
 from personal_agent.config import Settings
@@ -17,6 +17,26 @@ def test_extract_json_object_variants() -> None:
     fenced = 'Sure!\n```json\n{"action": "pause_job", "job_id": 2, "reply": "Paused."}\n```'
     assert extract_json_object(fenced)["job_id"] == 2
 
+    agy_response_envelope = json.dumps(
+        {
+            "conversation_id": "conv-123",
+            "status": "SUCCESS",
+            "response": '```json\n{"action": "create_job", "skill": "craigslist", "reply": "Created"}\n```',
+        }
+    )
+    parsed = extract_json_object(agy_response_envelope)
+    assert parsed["action"] == "create_job"
+    assert parsed["skill"] == "craigslist"
+
+    agy_structured_envelope = json.dumps(
+        {
+            "conversation_id": "conv-456",
+            "status": "SUCCESS",
+            "structured_output": {"action": "list_jobs", "reply": "Listing."},
+        }
+    )
+    assert extract_json_object(agy_structured_envelope)["action"] == "list_jobs"
+
     tricky = 'Here you go:\n```json\n{"action": "chat", "reply": "Example:\\n```\\n{a: 1}\\n```"}\n```'
     parsed_tricky = extract_json_object(tricky)
     assert parsed_tricky["action"] == "chat"
@@ -24,112 +44,102 @@ def test_extract_json_object_variants() -> None:
 
 
 @pytest.mark.asyncio
-async def test_gemini_api_missing_key_raises_llm_error() -> None:
+async def test_agy_missing_binary_raises_llm_error() -> None:
     settings = Settings(
         discord_bot_token="test",
-        gemini_api_key="",
         allowed_user_ids={1},
+        agy_bin="/nonexistent/agy-binary",
     )
     router = LLMRouter(settings)
-    try:
-        assert router.status().ready is False
-        with pytest.raises(LLMError, match="GEMINI_API_KEY"):
-            await router.decide(
-                user_message="watch bikes in seattle under $400",
-                skill_descriptions="craigslist skill",
-                jobs=[],
-            )
-    finally:
-        await router.close()
+    assert router.status().ready is False
+    with pytest.raises(LLMError, match="FileNotFoundError"):
+        await router.decide(
+            user_message="watch bikes in seattle under $400",
+            skill_descriptions="craigslist skill",
+            jobs=[],
+        )
 
 
 @pytest.mark.asyncio
-async def test_gemini_api_sends_history_and_parses_decision() -> None:
-    captured: list[dict] = []
+async def test_agy_cli_passes_flags_history_and_parses_json_envelope(tmp_path) -> None:
+    captured_args = tmp_path / "args.json"
+    fake_agy = tmp_path / "fake_agy.py"
+    fake_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(captured_args)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "payload = {\n"
+        "    'conversation_id': 'conv-abc',\n"
+        "    'status': 'SUCCESS',\n"
+        "    'response': json.dumps({\n"
+        "        'action': 'create_job',\n"
+        "        'skill': 'craigslist',\n"
+        "        'name': 'Seattle Bikes',\n"
+        "        'interval_minutes': 30,\n"
+        "        'config': {'subdomain': 'seattle', 'category': 'bia', 'max_price': 400},\n"
+        "        'reply': 'Watching Seattle bikes under $400.',\n"
+        "    }),\n"
+        "}\n"
+        "print(json.dumps(payload))\n"
+    )
+    fake_agy.chmod(0o755)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers["x-goog-api-key"] == "test-key"
-        assert request.url.path.endswith("/models/gemini-2.5-flash:generateContent")
-        body = json.loads(request.content.decode("utf-8"))
-        captured.append(body)
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": json.dumps(
-                                        {
-                                            "action": "create_job",
-                                            "skill": "craigslist",
-                                            "name": "Seattle Bikes",
-                                            "interval_minutes": 30,
-                                            "config": {
-                                                "subdomain": "seattle",
-                                                "category": "bia",
-                                                "max_price": 400,
-                                            },
-                                            "reply": "Watching Seattle bikes under $400.",
-                                        }
-                                    )
-                                }
-                            ]
-                        }
-                    }
-                ]
-            },
-        )
+    wrapper = tmp_path / "fake_agy"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {fake_agy} \"$@\"\n")
+    wrapper.chmod(0o755)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        settings = Settings(
-            discord_bot_token="test",
-            gemini_api_key="test-key",
-            allowed_user_ids={1},
-            gemini_model="gemini-2.5-flash",
-        )
-        router = LLMRouter(settings, http_client=client)
-        assert router.status().ready is True
-        assert router.status().model == "gemini-2.5-flash"
+    settings = Settings(
+        discord_bot_token="test",
+        allowed_user_ids={1},
+        agy_bin=str(wrapper),
+        agy_model="flash",
+        agy_effort="low",
+        agy_timeout_seconds=45.0,
+    )
+    router = LLMRouter(settings)
+    assert router.status().ready is True
+    assert router.status().model == "flash"
 
-        decision = await router.decide(
-            user_message="Seattle, under $400",
-            skill_descriptions="craigslist skill",
-            jobs=[],
-            history=[
-                ChatMessage(role="user", content="watch bikes"),
-                ChatMessage(role="model", content="Which city?"),
-            ],
-        )
+    decision = await router.decide(
+        user_message="Seattle, under $400",
+        skill_descriptions="craigslist skill",
+        jobs=[],
+        history=[
+            ChatMessage(role="user", content="watch bikes"),
+            ChatMessage(role="model", content="Which city?"),
+        ],
+    )
 
     assert decision.action == "create_job"
     assert decision.skill == "craigslist"
-    assert decision.provider == "gemini-2.5-flash"
+    assert decision.provider == "agy (flash)"
     assert decision.config == {"subdomain": "seattle", "category": "bia", "max_price": 400}
 
-    assert len(captured) == 1
-    contents = captured[0]["contents"]
-    assert [c["role"] for c in contents] == ["user", "model", "user"]
-    assert contents[-1]["parts"][0]["text"] == "Seattle, under $400"
-    assert captured[0]["generationConfig"]["responseMimeType"] == "application/json"
+    args = json.loads(captured_args.read_text())
+    assert "--output-format" in args and args[args.index("--output-format") + 1] == "json"
+    assert "--mode" in args and args[args.index("--mode") + 1] == "plan"
+    assert "--disable-slash-commands" in args
+    assert "--model" in args and args[args.index("--model") + 1] == "flash"
+    assert "--effort" in args and args[args.index("--effort") + 1] == "low"
+    assert "--print-timeout" in args and args[args.index("--print-timeout") + 1] == "45s"
+    prompt_arg = args[args.index("-p") + 1]
+    assert "watch bikes" in prompt_arg
+    assert "Which city?" in prompt_arg
+    assert "Seattle, under $400" in prompt_arg
 
 
 @pytest.mark.asyncio
-async def test_gemini_api_http_error_raises_llm_error() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(429, json={"error": {"message": "Quota exceeded"}})
+async def test_agy_nonzero_exit_raises_llm_error(tmp_path) -> None:
+    fake_agy = tmp_path / "fail_agy"
+    fake_agy.write_text("#!/bin/sh\necho 'quota exceeded' >&2\nexit 1\n")
+    fake_agy.chmod(0o755)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        settings = Settings(
-            discord_bot_token="test",
-            gemini_api_key="test-key",
-            allowed_user_ids={1},
-        )
-        router = LLMRouter(settings, http_client=client)
-        with pytest.raises(LLMError, match="Quota exceeded"):
-            await router.decide(
-                user_message="hello",
-                skill_descriptions="craigslist skill",
-                jobs=[],
-            )
+    settings = Settings(
+        discord_bot_token="test",
+        allowed_user_ids={1},
+        agy_bin=str(fake_agy),
+    )
+    router = LLMRouter(settings)
+    with pytest.raises(LLMError, match="quota exceeded"):
+        await router.decide(user_message="hello", skill_descriptions="s", jobs=[])

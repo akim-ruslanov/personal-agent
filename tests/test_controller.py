@@ -47,7 +47,7 @@ def test_controller_unified_workflow_actions_and_formatting() -> None:
                 interval_minutes=20,
                 config={"subdomain": "vancouver", "category": "apa", "max_price": 2600},
                 reply="Created watcher.",
-                provider="gemini-2.5-flash",
+                provider="agy (default)",
             ),
             thread_job=None,
         )
@@ -89,8 +89,9 @@ def test_controller_unified_workflow_actions_and_formatting() -> None:
         run_out = controller.handle_decision(AgentDecision(action="run_now"), thread_job=updated)
         assert run_out.run_job_id == job.id
 
-        status_text = format_status(db, LLMStatus(model="gemini-2.5-flash", ready=True))
-        assert "gemini-2.5-flash" in status_text
+        status_text = format_status(db, LLMStatus(model="flash", ready=True, binary="/usr/local/bin/agy"))
+        assert "Antigravity CLI" in status_text
+        assert "flash" in status_text
         assert "**1** active" in status_text
 
         del_out = controller.handle_decision(AgentDecision(action="delete_job"), thread_job=updated)

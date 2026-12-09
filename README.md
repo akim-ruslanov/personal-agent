@@ -3,7 +3,7 @@
 A minimal, single-process personal workflow agent you talk to over **Discord**.
 
 - **One Discord thread per workflow** (reply right inside a thread to pause, tweak filters, ask about tracked listings, check now, or delete).
-- **LLM:** Direct **Gemini REST API** via `httpx` (native JSON mode, `gemini-2.5-flash` default) with persistent multi-turn chat history per Discord channel/thread stored in SQLite — zero Node.js or CLI subprocess overhead.
+- **LLM:** Local **Antigravity CLI (`agy`)** in headless JSON mode (`--mode plan --disable-slash-commands`) using your **Google AI Pro** subscription, with persistent multi-turn chat history per Discord channel/thread stored in SQLite.
 - **SQLite + in-process async scheduler:** Batched WAL-mode SQLite writes, jittered exponential backoff on fetch errors, state-change-only error alerts, and auto-pause after 5 consecutive failures.
 - **Modular skills (`src/personal_agent/skills/`):** Ships with a lightweight **Craigslist Watcher** (`httpx` + `beautifulsoup4`) that tracks new listings and price changes.
 
@@ -14,8 +14,8 @@ A minimal, single-process personal workflow agent you talk to over **Discord**.
 uv sync --extra dev
 ```
 
-### 2. Get a Gemini API Key
-Create an API key in [Google AI Studio](https://aistudio.google.com/).
+### 2. Sign in to Antigravity CLI (`agy`)
+Make sure `agy` is installed and signed into your Google AI Pro account (`agy --help` / `agy usage`).
 
 ### 3. Create a Discord Bot
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) and create a **New Application**.
@@ -34,7 +34,6 @@ cp .env.example .env
 ```
 Fill in:
 - `DISCORD_BOT_TOKEN`
-- `GEMINI_API_KEY`
 - `ALLOWED_USER_IDS`
 
 ### 5. Run locally
@@ -42,8 +41,8 @@ Fill in:
 uv run python -m personal_agent
 ```
 
-### 6. Deploy with Coolify (Recommended)
-This repo includes a minimal Python-only [Dockerfile](Dockerfile) (`python:3.12-slim` + `uv`).
+### 6. Deploy with Coolify (Docker)
+This repo includes a minimal Python [Dockerfile](Dockerfile) (`python:3.12-slim` + `uv`).
 
 1. **Create Resource in Coolify:** New Resource → Application → Git Repository (`personal-agent`, branch `main`).
 2. **Build Pack:** `Dockerfile`.
@@ -51,14 +50,18 @@ This repo includes a minimal Python-only [Dockerfile](Dockerfile) (`python:3.12-
 4. **Healthcheck:** **Disable** HTTP healthchecks (nothing listens on an HTTP port).
 5. **Environment Variables** (*Available at Runtime*):
    - `DISCORD_BOT_TOKEN`
-   - `GEMINI_API_KEY`
    - `ALLOWED_USER_IDS`
    - `ALLOWED_CHANNEL_IDS` *(optional)*
-   - `GEMINI_MODEL` *(optional, defaults to `gemini-2.5-flash`)*
+   - `AGY_MODEL` *(optional — leave blank for default, or pick from `agy models`)*
+   - `AGY_EFFORT` *(optional, defaults to `low`)*
    - `DATABASE_PATH=/app/data/agent.db`
-6. **Persistent Storage** (*Storages* tab):
+6. **Persistent Storages** (*Storages* tab — add all 3):
    - **SQLite data** (Volume or Bind Mount): `/app/data`
+   - **`agy` binary** (Bind Mount, read-only): `/home/mika/.local/bin/agy` → `/usr/local/bin/agy`
+   - **`agy` auth & runtime** (Bind Mount, read-write): `/home/mika/.gemini/antigravity-cli` → `/root/.gemini/antigravity-cli`
 7. **Deploy** (stop any local copy first so two instances don't share the same Discord bot token).
+
+*(Tip: If `agy` ever has issues sharing its daemon socket inside Docker, run it natively on the host with [deploy/personal-agent.service](deploy/personal-agent.service) — zero bind mounts needed.)*
 
 ### 7. CI/CD Auto-Deploy (GitHub Actions → Tailscale → Coolify)
 [.github/workflows/deploy.yml](.github/workflows/deploy.yml) runs `uv lock --check`, `pytest`, `docker build`, and a container smoke test on every PR/push, then triggers Coolify over Tailscale on pushes to `main`.
@@ -66,8 +69,6 @@ This repo includes a minimal Python-only [Dockerfile](Dockerfile) (`python:3.12-
 Configure the GitHub repository secrets/variables:
 - **Secrets:** `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `COOLIFY_API_TOKEN`, `COOLIFY_BASE_URL` *(or `COOLIFY_WEBHOOK_URL`)*
 - **Variable:** `COOLIFY_APP_UUID`
-
-*(You can also test the container locally with `docker compose up --build -d`, or run directly on a host with [deploy/personal-agent.service](deploy/personal-agent.service).)*
 
 ## Example Discord Prompts
 In a server text channel:
