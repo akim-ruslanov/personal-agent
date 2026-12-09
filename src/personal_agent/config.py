@@ -23,12 +23,13 @@ def _parse_int_set(raw: str | None) -> set[int]:
 @dataclass(frozen=True)
 class Settings:
     discord_bot_token: str
+    gemini_api_key: str = ""
     allowed_user_ids: set[int] = field(default_factory=set)
     allowed_channel_ids: set[int] = field(default_factory=set)
 
-    gemini_cli_bin: str = "gemini"
-    gemini_cli_model: str | None = None
-    gemini_cli_timeout_seconds: float = 45.0
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_timeout_seconds: float = 30.0
+    gemini_history_limit: int = 12
 
     database_path: Path = Path("data/agent.db")
     scheduler_poll_seconds: float = 15.0
@@ -40,17 +41,19 @@ class Settings:
         load_dotenv(dotenv_path=env_path)
 
         token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
         allowed_users = _parse_int_set(os.getenv("ALLOWED_USER_IDS"))
         allowed_channels = _parse_int_set(os.getenv("ALLOWED_CHANNEL_IDS"))
-        gemini_model = os.getenv("GEMINI_CLI_MODEL", "").strip() or None
+        gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
 
         return cls(
             discord_bot_token=token,
+            gemini_api_key=gemini_key,
             allowed_user_ids=allowed_users,
             allowed_channel_ids=allowed_channels,
-            gemini_cli_bin=os.getenv("GEMINI_CLI_BIN", "gemini").strip() or "gemini",
-            gemini_cli_model=gemini_model,
-            gemini_cli_timeout_seconds=float(os.getenv("GEMINI_CLI_TIMEOUT_SECONDS", "45")),
+            gemini_model=gemini_model,
+            gemini_timeout_seconds=float(os.getenv("GEMINI_TIMEOUT_SECONDS", "30")),
+            gemini_history_limit=max(0, int(os.getenv("GEMINI_HISTORY_LIMIT", "12"))),
             database_path=Path(os.getenv("DATABASE_PATH", "data/agent.db")),
             scheduler_poll_seconds=float(os.getenv("SCHEDULER_POLL_SECONDS", "15")),
             default_interval_minutes=max(5, int(os.getenv("DEFAULT_INTERVAL_MINUTES", "30"))),
@@ -61,6 +64,8 @@ class Settings:
         errors: list[str] = []
         if not self.discord_bot_token:
             errors.append("DISCORD_BOT_TOKEN is required.")
+        if not self.gemini_api_key:
+            errors.append("GEMINI_API_KEY is required.")
         if not self.allowed_user_ids:
             errors.append("ALLOWED_USER_IDS is required (set at least your own Discord user ID).")
         if errors:

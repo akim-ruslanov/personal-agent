@@ -5,9 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from personal_agent.acp import AcpStatus
 from personal_agent.db import Database, Job, utc_now
-from personal_agent.llm import ActionName, AgentDecision
+from personal_agent.llm import ActionName, AgentDecision, LLMStatus
 from personal_agent.skills import Skill, SkillRegistry
 
 HELP_TEXT = (
@@ -15,12 +14,12 @@ HELP_TEXT = (
     "Just write in plain English (e.g. *\"watch craigslist bikes in seattle under $400 "
     "and alert me on new listings or price drops\"*).\n\n"
     "**Quick commands (no LLM needed):**\n"
-    "- `!status` — bot health, ACP status, and next scheduled run\n"
+    "- `!status` — bot health, Gemini model, and next scheduled run\n"
     "- `!jobs` — list all workflows\n"
     "- `!check [id]` — run a workflow now (defaults to this thread)\n"
     "- `!pause [id]` / `!resume [id]` — pause or resume a workflow\n"
     "- `!delete [id]` — delete a workflow\n"
-    "- `!reset` — start a fresh Gemini chat session for this channel/thread"
+    "- `!reset` — clear recent chat memory for this channel/thread"
 )
 
 _BANG_TO_ACTION: dict[str, ActionName] = {
@@ -75,8 +74,7 @@ def chunk_text(text: str, limit: int = 1950) -> list[str]:
 def format_provider_note(decision: AgentDecision) -> str:
     if not decision.provider:
         return ""
-    session_note = "resumed session" if decision.resumed else "new session"
-    return f"\n-# via {decision.provider} • {session_note}"
+    return f"\n-# via {decision.provider}"
 
 
 def parse_bang_command(
@@ -131,11 +129,11 @@ def format_jobs_list(db: Database, registry: SkillRegistry) -> str:
     return "\n".join(lines)
 
 
-def format_status(db: Database, acp: AcpStatus) -> str:
-    acp_state = (
-        f"running (pid `{acp.pid}`, {acp.active_sessions} active session(s))"
-        if acp.running
-        else "idle (starts on next message)"
+def format_status(db: Database, llm_status: LLMStatus) -> str:
+    llm_state = (
+        f"ready (`{llm_status.model}`)"
+        if llm_status.ready
+        else f"not configured (`{llm_status.model}`)"
     )
     jobs = db.list_jobs()
     active_jobs = [j for j in jobs if j.enabled]
@@ -156,7 +154,7 @@ def format_status(db: Database, acp: AcpStatus) -> str:
 
     lines = [
         "**Personal Agent Status**",
-        f"- Gemini ACP: {acp_state}",
+        f"- Gemini API: {llm_state}",
         f"- Workflows: **{len(active_jobs)}** active, **{len(paused_jobs)}** paused, **{len(failing_jobs)}** with errors",
         f"- Next run: {next_run_text}",
     ]

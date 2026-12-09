@@ -6,7 +6,5 @@ services:
       - .env
     environment:
       DATABASE_PATH: /app/data/agent.db
-      GEMINI_CLI_BIN: gemini
     volumes:
       - ./data:/app/data
-      - ${HOME}/.gemini:/root/.gemini

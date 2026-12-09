@@ -1,18 +1,20 @@
-"""Prompt construction, JSON decision extraction, and LLMRouter over Gemini ACP."""
+"""Direct Gemini REST API client (via httpx) with native JSON mode and multi-turn history."""
 
 from __future__ import annotations
 
 import json
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Literal, get_args
 
-from personal_agent.acp import AcpStatus, AcpTransportError, GeminiAcpClient
+import httpx
+
 from personal_agent.config import Settings
-from personal_agent.db import Job, SeenItem
+from personal_agent.db import ChatMessage, Job, SeenItem
 
 logger = logging.getLogger(__name__)
+
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 ActionName = Literal[
     "create_job",
@@ -28,7 +30,13 @@ VALID_ACTIONS: frozenset[str] = frozenset(get_args(ActionName))
 
 
 class LLMError(RuntimeError):
-    """Raised when Gemini CLI ACP communication or decision parsing fails."""
+    """Raised when the Gemini API request or response parsing fails."""
+
+
+@dataclass(frozen=True)
+class LLMStatus:
+    model: str
+    ready: bool
 
 
 @dataclass(frozen=True)
@@ -36,8 +44,6 @@ class AgentDecision:
     action: ActionName
     reply: str = "Done."
     provider: str | None = None
-    session_id: str | None = None
-    resumed: bool = False
     skill: str | None = None
     name: str | None = None
     interval_minutes: int | None = None
@@ -63,8 +69,6 @@ def extract_json_object(text: str) -> dict[str, Any]:
             pos = idx + 1
             continue
         if isinstance(parsed, dict):
-            if "response" in parsed and "action" not in parsed and isinstance(parsed["response"], str):
-                return extract_json_object(parsed["response"])
             return parsed
         pos = idx + 1
 
@@ -127,7 +131,6 @@ def build_system_prompt(
     )
     return f"""You are a concise personal workflow agent controlled via Discord.
 Your job is to interpret the user's message and return ONLY a single valid JSON object (no prose outside JSON).
-Do NOT call external tools or inspect local files; answer strictly using the context provided below.
 
 Return schema:
 {{
@@ -156,41 +159,40 @@ Current context:
 """
 
 
-def build_followup_prompt(
-    *,
-    jobs: list[Job],
-    thread_job_id: int | None,
-    user_message: str,
-    thread_items: list[SeenItem] | None = None,
-) -> str:
-    """Compact turn prompt when continuing an active ACP session."""
-    context_block = _format_context_block(
-        jobs=jobs,
-        thread_job_id=thread_job_id,
-        thread_items=thread_items,
-    )
-    return (
-        f"Updated live context:\n{context_block}\n\n"
-        f"Remember: reply with ONLY a single valid JSON object matching the action schema (no tool calls).\n\n"
-        f"User message:\n{user_message}"
-    )
+def _extract_gemini_text(body: dict[str, Any]) -> str:
+    candidates = body.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        block_reason = (body.get("promptFeedback") or {}).get("blockReason")
+        raise ValueError(f"Gemini returned no candidates (blockReason={block_reason!r})")
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    texts = [str(p["text"]) for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)]
+    combined = "".join(texts).strip()
+    if not combined:
+        raise ValueError("Gemini returned an empty response")
+    return combined
 
 
 class LLMRouter:
-    """Routes Discord messages through a persistent Gemini CLI ACP server."""
+    """Calls the Gemini REST API directly using httpx."""
 
-    def __init__(self, settings: Settings, cwd: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
         self.settings = settings
-        self._acp = GeminiAcpClient(settings, cwd=cwd)
+        self._external_client = http_client is not None
+        self._client = http_client or httpx.AsyncClient(timeout=settings.gemini_timeout_seconds)
 
     async def close(self) -> None:
-        await self._acp.close()
+        if not self._external_client:
+            await self._client.aclose()
 
-    async def close_session(self, session_id: str) -> None:
-        await self._acp.close_session(session_id)
-
-    def status(self) -> AcpStatus:
-        return self._acp.status()
+    def status(self) -> LLMStatus:
+        return LLMStatus(
+            model=self.settings.gemini_model,
+            ready=bool(self.settings.gemini_api_key),
+        )
 
     async def decide(
         self,
@@ -199,74 +201,72 @@ class LLMRouter:
         skill_descriptions: str,
         jobs: list[Job],
         thread_job_id: int | None = None,
-        session_id: str | None = None,
+        history: list[ChatMessage] | None = None,
         thread_items: list[SeenItem] | None = None,
     ) -> AgentDecision:
-        model_label = self.settings.gemini_cli_model or "auto"
-        provider = f"gemini-acp ({model_label})"
+        if not self.settings.gemini_api_key:
+            raise LLMError("GEMINI_API_KEY is not configured.")
 
-        last_exc: Exception | None = None
-        current_session_id = session_id
+        system_prompt = build_system_prompt(
+            skill_descriptions=skill_descriptions,
+            jobs=jobs,
+            thread_job_id=thread_job_id,
+            default_interval_minutes=self.settings.default_interval_minutes,
+            thread_items=thread_items,
+        )
 
-        for attempt in range(2):
-            gen_used = self._acp.generation
-            try:
-                active_sid, resumed = await self._acp.ensure_session(current_session_id)
-                gen_used = self._acp.generation
-                if resumed:
-                    prompt_text = build_followup_prompt(
-                        jobs=jobs,
-                        thread_job_id=thread_job_id,
-                        user_message=user_message,
-                        thread_items=thread_items,
-                    )
-                else:
-                    system_prompt = build_system_prompt(
-                        skill_descriptions=skill_descriptions,
-                        jobs=jobs,
-                        thread_job_id=thread_job_id,
-                        default_interval_minutes=self.settings.default_interval_minutes,
-                        thread_items=thread_items,
-                    )
-                    prompt_text = f"{system_prompt}\n\nUser message:\n{user_message}"
+        contents: list[dict[str, Any]] = [
+            {
+                "role": "model" if msg.role == "model" else "user",
+                "parts": [{"text": msg.content}],
+            }
+            for msg in (history or [])
+        ]
+        contents.append({"role": "user", "parts": [{"text": user_message}]})
 
-                response_text = await self._acp.prompt(active_sid, prompt_text)
-                raw = extract_json_object(response_text)
-                return self._parse_decision(
-                    raw,
-                    provider=provider,
-                    session_id=active_sid,
-                    resumed=resumed,
-                )
-            except Exception as exc:
-                last_exc = exc
-                is_transport_crash = isinstance(
-                    exc, (AcpTransportError, BrokenPipeError, ConnectionResetError)
-                ) or (
-                    not self._acp.is_running
-                    and not isinstance(exc, (FileNotFoundError, PermissionError))
-                )
-                if attempt == 0 and is_transport_crash:
-                    logger.warning(
-                        "Gemini ACP process crashed/disconnected (%s); restarting and retrying once.",
-                        exc,
-                    )
-                    await self._acp.restart_if_generation(gen_used)
-                    current_session_id = None
-                    continue
-                break
+        url = f"{GEMINI_API_BASE}/models/{self.settings.gemini_model}:generateContent"
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        }
 
-        logger.error("Gemini ACP failed: %s", last_exc)
-        raise LLMError(f"Gemini CLI failed: {last_exc}") from last_exc
+        try:
+            response = await self._client.post(
+                url,
+                headers={
+                    "x-goog-api-key": self.settings.gemini_api_key,
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=self.settings.gemini_timeout_seconds,
+            )
+            if response.is_error:
+                detail = self._extract_error_detail(response)
+                raise RuntimeError(f"HTTP {response.status_code}: {detail}")
+            text = _extract_gemini_text(response.json())
+            raw = extract_json_object(text)
+        except Exception as exc:
+            logger.error("Gemini API call failed: %s", exc)
+            raise LLMError(f"Gemini API failed: {exc}") from exc
 
-    def _parse_decision(
-        self,
-        raw: dict[str, Any],
-        *,
-        provider: str,
-        session_id: str | None,
-        resumed: bool,
-    ) -> AgentDecision:
+        return self._parse_decision(raw, provider=self.settings.gemini_model)
+
+    @staticmethod
+    def _extract_error_detail(response: httpx.Response) -> str:
+        try:
+            body = response.json()
+            err = body.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"])
+        except Exception:
+            pass
+        return response.text[:300].strip() or "unknown error"
+
+    def _parse_decision(self, raw: dict[str, Any], *, provider: str) -> AgentDecision:
         raw_action = str(raw.get("action", "chat")).strip()
         action: ActionName = raw_action if raw_action in VALID_ACTIONS else "chat"  # type: ignore[assignment]
 
@@ -281,8 +281,6 @@ class LLMRouter:
             action=action,
             reply=reply,
             provider=provider,
-            session_id=session_id,
-            resumed=resumed,
             skill=str(skill).strip().lower() if skill else None,
             name=str(name).strip() if name else None,
             interval_minutes=max(5, int(interval)) if interval is not None else None,

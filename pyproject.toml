@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "personal-agent"
 version = "0.1.0"
-description = "Minimal personal workflow agent controlled via Discord using local Gemini CLI"
+description = "Minimal personal workflow agent controlled via Discord using the Gemini REST API"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

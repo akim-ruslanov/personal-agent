@@ -78,13 +78,19 @@ def test_job_lifecycle_and_thread_lookup() -> None:
         assert db.get_job(job.id) is None
         assert db.get_seen_items(job.id) == {}
 
-        assert db.get_chat_session(999) is None
-        db.set_chat_session(999, "sess-abc")
-        assert db.get_chat_session(999) == "sess-abc"
-        db.set_chat_session(999, "sess-xyz")
-        assert db.get_chat_session(999) == "sess-xyz"
-        assert db.delete_chat_session(999) is True
-        assert db.get_chat_session(999) is None
+        assert db.get_chat_history(999) == []
+        db.append_chat_turn(999, "hello", "hi there", max_messages=4)
+        db.append_chat_turn(999, "second", "reply 2", max_messages=4)
+        db.append_chat_turn(999, "third", "reply 3", max_messages=4)
+        history = db.get_chat_history(999, limit=10)
+        assert [(m.role, m.content) for m in history] == [
+            ("user", "second"),
+            ("model", "reply 2"),
+            ("user", "third"),
+            ("model", "reply 3"),
+        ]
+        assert db.clear_chat_history(999) is True
+        assert db.get_chat_history(999) == []
     finally:
         db.close()
 

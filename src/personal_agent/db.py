@@ -59,6 +59,12 @@ class SeenItemInput:
     extra: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class ChatMessage:
+    role: str  # "user" | "model"
+    content: str
+
+
 @dataclass
 class SeenItem:
     job_id: int
@@ -130,11 +136,16 @@ class Database:
                 FOREIGN KEY (job_id) REFERENCES jobs (id) ON DELETE CASCADE
             );
 
-            CREATE TABLE IF NOT EXISTS chat_sessions (
-                channel_id INTEGER PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_chat_messages_channel
+                ON chat_messages (channel_id, id DESC);
             """
         )
         self._conn.commit()
@@ -410,30 +421,58 @@ class Database:
         self._conn.commit()
         return len(rows)
 
-    def get_chat_session(self, channel_id: int) -> str | None:
-        row = self._conn.execute(
-            "SELECT session_id FROM chat_sessions WHERE channel_id = ?",
-            (channel_id,),
-        ).fetchone()
-        return str(row["session_id"]) if row else None
-
-    def set_chat_session(self, channel_id: int, session_id: str) -> None:
-        ts = isoformat_utc(utc_now())
-        self._conn.execute(
+    def get_chat_history(self, channel_id: int, limit: int = 12) -> list[ChatMessage]:
+        if limit <= 0:
+            return []
+        rows = self._conn.execute(
             """
-            INSERT INTO chat_sessions (channel_id, session_id, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(channel_id) DO UPDATE SET
-                session_id = excluded.session_id,
-                updated_at = excluded.updated_at
+            SELECT role, content FROM chat_messages
+            WHERE channel_id = ?
+            ORDER BY id DESC
+            LIMIT ?
             """,
-            (channel_id, session_id, ts),
+            (channel_id, limit),
+        ).fetchall()
+        return [ChatMessage(role=str(r["role"]), content=str(r["content"])) for r in reversed(rows)]
+
+    def append_chat_turn(
+        self,
+        channel_id: int,
+        user_text: str,
+        model_text: str,
+        *,
+        max_messages: int = 24,
+    ) -> None:
+        ts = isoformat_utc(utc_now())
+        self._conn.executemany(
+            """
+            INSERT INTO chat_messages (channel_id, role, content, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            [
+                (channel_id, "user", user_text, ts),
+                (channel_id, "model", model_text, ts),
+            ],
         )
+        if max_messages > 0:
+            self._conn.execute(
+                """
+                DELETE FROM chat_messages
+                WHERE channel_id = ?
+                  AND id NOT IN (
+                      SELECT id FROM chat_messages
+                      WHERE channel_id = ?
+                      ORDER BY id DESC
+                      LIMIT ?
+                  )
+                """,
+                (channel_id, channel_id, max_messages),
+            )
         self._conn.commit()
 
-    def delete_chat_session(self, channel_id: int) -> bool:
+    def clear_chat_history(self, channel_id: int) -> bool:
         cursor = self._conn.execute(
-            "DELETE FROM chat_sessions WHERE channel_id = ?",
+            "DELETE FROM chat_messages WHERE channel_id = ?",
             (channel_id,),
         )
         self._conn.commit()

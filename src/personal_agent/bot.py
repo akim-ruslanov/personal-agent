@@ -191,14 +191,11 @@ class PersonalAgentBot(discord.Client):
             await message.reply(format_status(self.db, self.llm.status()))
             return
         if cmd == "!reset":
-            old_sid = self.db.get_chat_session(message.channel.id)
-            cleared = self.db.delete_chat_session(message.channel.id)
-            if old_sid:
-                await self.llm.close_session(old_sid)
+            cleared = self.db.clear_chat_history(message.channel.id)
             await message.reply(
-                "Cleared the Gemini session for this channel/thread. Your next message starts fresh."
+                "Cleared chat history for this channel/thread. Your next message starts fresh."
                 if cleared
-                else "No active Gemini session here yet — your next message will start a fresh one."
+                else "No chat history here yet — your next message starts fresh."
             )
 
     async def _ask_llm(
@@ -207,7 +204,10 @@ class PersonalAgentBot(discord.Client):
         content: str,
         thread_job: Job | None,
     ) -> AgentDecision | None:
-        existing_session_id = self.db.get_chat_session(message.channel.id)
+        history = self.db.get_chat_history(
+            message.channel.id,
+            limit=self.settings.gemini_history_limit,
+        )
         thread_items = (
             list(self.db.get_seen_items(thread_job.id).values())
             if thread_job is not None
@@ -219,15 +219,20 @@ class PersonalAgentBot(discord.Client):
                 skill_descriptions=self.registry.build_prompt_descriptions(),
                 jobs=self.db.list_jobs(),
                 thread_job_id=thread_job.id if thread_job else None,
-                session_id=existing_session_id,
+                history=history,
                 thread_items=thread_items,
             )
         except LLMError as exc:
-            await message.reply(f"I couldn't reach Gemini CLI right now:\n`{exc}`")
+            await message.reply(f"I couldn't reach Gemini API right now:\n`{exc}`")
             return None
 
-        if decision.session_id:
-            self.db.set_chat_session(message.channel.id, decision.session_id)
+        if self.settings.gemini_history_limit > 0:
+            self.db.append_chat_turn(
+                message.channel.id,
+                user_text=content,
+                model_text=decision.reply,
+                max_messages=self.settings.gemini_history_limit * 2,
+            )
         return decision
 
     async def _dispatch_decision(
