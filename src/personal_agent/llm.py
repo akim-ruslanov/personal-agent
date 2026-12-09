@@ -189,6 +189,8 @@ def build_prompt(
     jobs: list[Job],
     thread_job_id: int | None,
     default_interval_minutes: int,
+    default_region: str = "Canada",
+    default_currency: str = "CAD",
     history: list[ChatMessage] | None = None,
     thread_items: list[SeenItem] | None = None,
 ) -> str:
@@ -217,10 +219,11 @@ Return schema:
 }}
 
 Routing rules:
+- Default region & currency: {default_region} ({default_currency}). Unless the user explicitly specifies another country or currency, default all searches, web_watch configs, and research queries to {default_region} websites/retailers and {default_currency} pricing.
 - Use action "create_job" when the user wants ongoing/recurring tracking, monitoring, or alerts:
   - Prefer skill "craigslist" specifically for Craigslist area searches or craigslist.org URLs.
   - Use skill "web_watch" for ANY other recurring price tracking, multi-site deal hunting (e.g. AirPods across retailers), flight price tracking, product restocks, or general web/news alerts.
-- Use action "research" when the user asks a ONE-OFF question that needs live web information right now (e.g. "find the best deal for AirPods Pro right now", "cheapest flights YVR to Tokyo in October", "compare current prices for X") without asking for ongoing monitoring. Put a clear, self-contained search brief in "query" and a brief status ack in "reply".
+- Use action "research" when the user asks a ONE-OFF question that needs live web information right now (e.g. "find the best deal for AirPods Pro right now", "cheapest flights YVR to Tokyo in October", "compare current prices for X") without asking for ongoing monitoring. Put a clear, self-contained search brief in "query" (explicitly mentioning {default_region} / {default_currency} unless the user requested another region) and a brief status ack in "reply".
 - Use action "chat" when answering from existing context (e.g. summarizing/filtering current_thread_tracked_listings) or asking one concise clarifying question if essential details are missing.
 - If current_thread_job_id is set and the user says things like "pause this", "change max price to 300", "check now", or "delete", set job_id to current_thread_job_id.
 - Keep "name" short (under 70 characters) because it is used as the Discord thread title.
@@ -273,6 +276,8 @@ class LLMRouter:
             jobs=jobs,
             thread_job_id=thread_job_id,
             default_interval_minutes=self.settings.default_interval_minutes,
+            default_region=self.settings.default_region,
+            default_currency=self.settings.default_currency,
             history=history,
             thread_items=thread_items,
         )
@@ -303,6 +308,10 @@ class LLMRouter:
         history_block = _format_history_block(history)
         prompt = (
             "You are a helpful personal shopping, travel, and research assistant replying in Discord.\n"
+            f"Default region & currency: **{self.settings.default_region} ({self.settings.default_currency})**. "
+            f"Unless the user explicitly asks for another country/currency, prioritize {self.settings.default_region}-based "
+            f"websites/retailers (e.g. amazon.ca, bestbuy.ca, costco.ca, walmart.ca, apple.com/ca) and quote prices in "
+            f"{self.settings.default_currency} — avoid US-only retailers/prices.\n"
             "Use web search (and fetch pages if helpful) to find accurate, up-to-date prices, deals, or facts.\n"
             "Do NOT modify any local files.\n"
             "Format your answer concisely in Discord-friendly markdown with clickable links `[Title](https://...)`, "

@@ -179,3 +179,6 @@ async def test_agy_research_uses_sandboxed_auto_mode(tmp_path) -> None:
     assert "--disable-slash-commands" in args
     assert "--effort" in args and args[args.index("--effort") + 1] == "medium"
     assert "--print-timeout" in args and args[args.index("--print-timeout") + 1] == "120s"
+    research_prompt = args[args.index("-p") + 1]
+    assert "Canada (CAD)" in research_prompt
+    assert "amazon.ca" in research_prompt

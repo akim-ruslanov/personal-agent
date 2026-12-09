@@ -34,6 +34,9 @@ class Settings:
     agy_research_timeout_seconds: float = 180.0
     agy_history_limit: int = 12
 
+    default_region: str = "Canada"
+    default_currency: str = "CAD"
+
     database_path: Path = Path("data/agent.db")
     scheduler_poll_seconds: float = 15.0
     default_interval_minutes: int = 30
@@ -61,6 +64,8 @@ class Settings:
             agy_timeout_seconds=float(os.getenv("AGY_TIMEOUT_SECONDS", "60")),
             agy_research_timeout_seconds=float(os.getenv("AGY_RESEARCH_TIMEOUT_SECONDS", "180")),
             agy_history_limit=max(0, int(os.getenv("AGY_HISTORY_LIMIT", "12"))),
+            default_region=os.getenv("DEFAULT_REGION", "Canada").strip() or "Canada",
+            default_currency=(os.getenv("DEFAULT_CURRENCY", "CAD").strip().upper() or "CAD"),
             database_path=Path(os.getenv("DATABASE_PATH", "data/agent.db")),
             scheduler_poll_seconds=float(os.getenv("SCHEDULER_POLL_SECONDS", "15")),
             default_interval_minutes=max(5, int(os.getenv("DEFAULT_INTERVAL_MINUTES", "30"))),

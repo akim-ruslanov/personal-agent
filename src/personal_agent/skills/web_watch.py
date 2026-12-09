@@ -29,9 +29,7 @@ def _format_money(price: float | None, currency: str) -> str:
     if price is None:
         return "N/A"
     formatted = format_price(price)
-    if currency and currency != "USD":
-        return f"{formatted} {currency}"
-    return formatted
+    return f"{formatted} {currency}" if currency else formatted
 
 
 def _clean_url(raw: Any) -> str | None:
@@ -48,13 +46,20 @@ def _clean_url(raw: Any) -> str | None:
 class WebWatchConfig:
     query: str
     target_price: float | None = None
-    currency: str = "USD"
+    region: str = "Canada"
+    currency: str = "CAD"
     sites: tuple[str, ...] = ()
     notify_on: NotifyMode = "both"
     price_drop_only: bool = False
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "WebWatchConfig":
+    def from_dict(
+        cls,
+        raw: dict[str, Any],
+        *,
+        default_region: str = "Canada",
+        default_currency: str = "CAD",
+    ) -> "WebWatchConfig":
         query = str(raw.get("query") or "").strip()
         if not query:
             raise ValueError("Provide a 'query' describing what product, deal, flight, or topic to watch.")
@@ -63,9 +68,11 @@ class WebWatchConfig:
         if target_price is not None and target_price < 0:
             raise ValueError("target_price cannot be negative.")
 
-        currency = str(raw.get("currency") or "USD").strip().upper()
+        region = str(raw.get("region") or default_region).strip() or default_region
+
+        currency = str(raw.get("currency") or default_currency).strip().upper()
         if not re.fullmatch(r"[A-Z]{3}", currency):
-            currency = "USD"
+            currency = default_currency
 
         raw_sites = raw.get("sites")
         sites: list[str] = []
@@ -82,6 +89,7 @@ class WebWatchConfig:
         return cls(
             query=query,
             target_price=target_price,
+            region=region,
             currency=currency,
             sites=tuple(sites[:10]),
             notify_on=notify_on,
@@ -91,6 +99,7 @@ class WebWatchConfig:
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "query": self.query,
+            "region": self.region,
             "currency": self.currency,
             "notify_on": self.notify_on,
             "price_drop_only": self.price_drop_only,
@@ -102,10 +111,10 @@ class WebWatchConfig:
         return out
 
     def format_summary(self) -> str:
-        parts = [f"Watch: `{self.query}`"]
+        parts = [f"Watch: `{self.query}`", f"Region: `{self.region}`"]
         if self.target_price is not None:
             parts.append(f"Target: <= {_format_money(self.target_price, self.currency)}")
-        elif self.currency != "USD":
+        else:
             parts.append(f"Currency: `{self.currency}`")
         if self.sites:
             parts.append("Sites: " + ", ".join(f"`{s}`" for s in self.sites))
@@ -154,6 +163,7 @@ def _build_watch_prompt(cfg: WebWatchConfig, seen: dict[str, SeenItem]) -> str:
         "to find current, verifiable listings/prices matching the criteria below. Do NOT modify any local files.\n\n"
         f"Criteria:\n"
         f"- Query: {cfg.query}\n"
+        f"- Region / country: {cfg.region} (prioritize retailers/websites serving {cfg.region}, e.g. local domains like .ca when region is Canada; avoid US-only sites unless requested)\n"
         f"- Preferred currency: {cfg.currency}\n"
         f"{target_line}"
         f"{sites_line}\n"
@@ -219,25 +229,46 @@ Skill: "web_watch"
 Purpose: General-purpose AI web watcher for tracking deals across multiple retailers (e.g. AirPods, laptops), flight prices, product restocks, or any web-searchable alerts.
 Recommended interval_minutes: 180 to 720 (3-12 hours) for retail/flight price tracking unless the user specifies another interval.
 Config JSON fields:
-- "query": Required clear description of what to watch (e.g. "Apple AirPods Pro 2 USB-C lowest price in Canada", "Round-trip flights from YVR to Tokyo in October").
+- "query": Required clear description of what to watch (e.g. "Apple AirPods Pro 2 USB-C lowest price", "Round-trip flights from YVR to Tokyo in October").
+- "region": Optional country/region (default "Canada"; e.g. "Canada", "US").
 - "target_price": Optional maximum/target price threshold number (or null). When set, alerts only fire for deals at or below target_price.
-- "currency": Optional 3-letter currency code (default "USD", e.g. "CAD", "USD", "EUR").
-- "sites": Optional array of preferred retailer/site names (e.g. ["Amazon", "Best Buy", "Costco"]).
+- "currency": Optional 3-letter currency code (default "CAD", e.g. "CAD", "USD", "EUR").
+- "sites": Optional array of preferred retailer/site names (e.g. ["Amazon.ca", "Best Buy Canada", "Costco.ca"]).
 - "notify_on": "both" (default), "new", or "price_change".
 - "price_drop_only": boolean (default false). Set true if the user only wants alerts when a price drops.
 """.strip()
 
-    def __init__(self, researcher: StructuredResearcher) -> None:
+    def __init__(
+        self,
+        researcher: StructuredResearcher,
+        *,
+        default_region: str = "Canada",
+        default_currency: str = "CAD",
+    ) -> None:
         self._researcher = researcher
+        self._default_region = default_region
+        self._default_currency = default_currency
 
     def validate_config(self, config: dict[str, Any]) -> dict[str, Any]:
-        return WebWatchConfig.from_dict(config).to_dict()
+        return WebWatchConfig.from_dict(
+            config,
+            default_region=self._default_region,
+            default_currency=self._default_currency,
+        ).to_dict()
 
     def format_config(self, config: dict[str, Any]) -> str:
-        return WebWatchConfig.from_dict(config).format_summary()
+        return WebWatchConfig.from_dict(
+            config,
+            default_region=self._default_region,
+            default_currency=self._default_currency,
+        ).format_summary()
 
     async def run(self, job: Job, db: Database) -> SkillRunResult:
-        cfg = WebWatchConfig.from_dict(job.config)
+        cfg = WebWatchConfig.from_dict(
+            job.config,
+            default_region=self._default_region,
+            default_currency=self._default_currency,
+        )
         seen = db.get_seen_items(job.id) if job.initialized else {}
 
         prompt = _build_watch_prompt(cfg, seen)

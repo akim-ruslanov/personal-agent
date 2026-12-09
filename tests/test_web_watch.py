@@ -19,6 +19,10 @@ class _FakeResearcher:
 
 
 def test_web_watch_config_validation_and_formatting() -> None:
+    default_cfg = WebWatchConfig.from_dict({"query": "Apple AirPods Pro 2"})
+    assert default_cfg.region == "Canada"
+    assert default_cfg.currency == "CAD"
+
     cfg = WebWatchConfig.from_dict(
         {
             "query": "Apple AirPods Pro 2 USB-C",
@@ -28,11 +32,13 @@ def test_web_watch_config_validation_and_formatting() -> None:
             "price_drop_only": True,
         }
     )
+    assert cfg.region == "Canada"
     assert cfg.target_price == 250.0
     assert cfg.currency == "CAD"
     assert cfg.sites == ("Best Buy", "Amazon", "Costco")
     summary = cfg.format_summary()
     assert "Apple AirPods Pro 2 USB-C" in summary
+    assert "Canada" in summary
     assert "$250 CAD" in summary
     assert "(drops only)" in summary
 
