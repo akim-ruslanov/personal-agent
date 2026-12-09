@@ -1,0 +1,115 @@
+"""Tests for WorkflowController, unified bang-command parsing, formatting, and chunking."""
+
+from personal_agent.acp import AcpStatus
+from personal_agent.controller import (
+    WorkflowController,
+    chunk_text,
+    format_status,
+    parse_bang_command,
+)
+from personal_agent.db import Database
+from personal_agent.llm import AgentDecision
+from personal_agent.skills import create_default_registry
+
+
+def test_parse_bang_command_maps_to_local_or_decision() -> None:
+    assert parse_bang_command("!help", None) == ("!help", None)
+    assert parse_bang_command("!status", None) == ("!status", None)
+    assert parse_bang_command("!reset", 5) == ("!reset", None)
+
+    cmd, decision = parse_bang_command("!jobs", None)
+    assert cmd is None and decision is not None and decision.action == "list_jobs"
+
+    cmd, decision = parse_bang_command("!pause 7", None)
+    assert cmd is None and decision is not None
+    assert decision.action == "pause_job" and decision.job_id == 7
+
+    cmd, decision = parse_bang_command("!check", thread_job_id=3)
+    assert cmd is None and decision is not None
+    assert decision.action == "run_now" and decision.job_id == 3
+
+    cmd, decision = parse_bang_command("!pause", thread_job_id=None)
+    assert cmd is None and decision is not None
+    assert decision.action == "chat" and "Specify a job ID" in decision.reply
+
+
+def test_controller_unified_workflow_actions_and_formatting() -> None:
+    db = Database(":memory:")
+    try:
+        registry = create_default_registry()
+        controller = WorkflowController(db=db, registry=registry, default_interval_minutes=30)
+
+        # Create job spec validation
+        create_outcome = controller.handle_decision(
+            AgentDecision(
+                action="create_job",
+                skill="craigslist",
+                name="Vancouver Rentals",
+                interval_minutes=20,
+                config={"subdomain": "vancouver", "category": "apa", "max_price": 2600},
+                reply="Created watcher.",
+                provider="gemini-acp (auto)",
+            ),
+            thread_job=None,
+        )
+        assert create_outcome.create_spec is not None
+        assert create_outcome.create_spec.interval_minutes == 20
+        assert create_outcome.create_spec.config["subdomain"] == "vancouver"
+
+        job = db.create_job(
+            name=create_outcome.create_spec.name,
+            skill=create_outcome.create_spec.skill.name,
+            config=create_outcome.create_spec.config,
+            interval_minutes=create_outcome.create_spec.interval_minutes,
+            channel_id=100,
+            thread_id=200,
+        )
+
+        # Update config inside thread
+        update_outcome = controller.handle_decision(
+            AgentDecision(
+                action="update_job",
+                config={"max_price": 2400},
+                interval_minutes=15,
+            ),
+            thread_job=job,
+        )
+        assert "Updated" in update_outcome.reply
+        updated = db.get_job(job.id)
+        assert updated is not None and updated.config["max_price"] == 2400 and updated.interval_minutes == 15
+
+        # Pause, Resume, Run Now, Status, Delete via same path
+        pause_out = controller.handle_decision(AgentDecision(action="pause_job"), thread_job=updated)
+        assert "Paused" in pause_out.reply
+        assert db.get_job(job.id).enabled is False  # type: ignore[union-attr]
+
+        resume_out = controller.handle_decision(AgentDecision(action="resume_job"), thread_job=updated)
+        assert "Resumed" in resume_out.reply
+        assert db.get_job(job.id).enabled is True  # type: ignore[union-attr]
+
+        run_out = controller.handle_decision(AgentDecision(action="run_now"), thread_job=updated)
+        assert run_out.run_job_id == job.id
+
+        status_text = format_status(db, AcpStatus(running=True, pid=1234, active_sessions=2))
+        assert "pid `1234`" in status_text
+        assert "**1** active" in status_text
+
+        del_out = controller.handle_decision(AgentDecision(action="delete_job"), thread_job=updated)
+        assert "Deleted" in del_out.reply
+        assert db.get_job(job.id) is None
+    finally:
+        db.close()
+
+
+def test_chunk_text_splits_on_lines_and_long_lines() -> None:
+    short = "hello"
+    assert chunk_text(short, limit=10) == ["hello"]
+
+    multi = "line1\nline2\nline3\n"
+    chunks = chunk_text(multi, limit=12)
+    assert "".join(chunks) == multi
+    assert all(len(c) <= 12 for c in chunks)
+
+    giant = "x" * 25
+    giant_chunks = chunk_text(giant, limit=10)
+    assert giant_chunks == ["x" * 10, "x" * 10, "x" * 5]

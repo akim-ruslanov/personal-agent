@@ -1,0 +1,19 @@
+[Unit]
+Description=Personal Agent Discord Workflow Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/code/personal-agent
+# Ensure uv and your Node/gemini binary directory are on PATH.
+# If gemini is installed via nvm, set GEMINI_CLI_BIN in .env to the full path from `which gemini`.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/uv run python -m personal_agent
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=default.target
