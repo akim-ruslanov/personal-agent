@@ -55,9 +55,12 @@ class SkillRegistry:
         return "\n\n".join(skill.prompt_spec.strip() for skill in self._skills.values())
 
 
-def create_default_registry() -> SkillRegistry:
+def create_default_registry(researcher: Any | None = None) -> SkillRegistry:
     from personal_agent.skills.craigslist import CraigslistSkill
+    from personal_agent.skills.web_watch import WebWatchSkill
 
     registry = SkillRegistry()
     registry.register(CraigslistSkill())
+    if researcher is not None:
+        registry.register(WebWatchSkill(researcher))
     return registry

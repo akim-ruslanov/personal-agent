@@ -43,7 +43,7 @@ jobs:
 
       - name: Smoke-test container
         run: |
-          docker run --rm personal-agent:ci python -c "import personal_agent.bot, personal_agent.controller, personal_agent.llm, personal_agent.db, personal_agent.scheduler, personal_agent.skills.craigslist; print('imports ok')"
+          docker run --rm personal-agent:ci python -c "import personal_agent.bot, personal_agent.controller, personal_agent.llm, personal_agent.db, personal_agent.scheduler, personal_agent.skills.craigslist, personal_agent.skills.web_watch; print('imports ok')"
 
   deploy:
     name: Trigger Coolify Deploy

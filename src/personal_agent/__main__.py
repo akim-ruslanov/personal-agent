@@ -28,7 +28,7 @@ def main() -> None:
 
     db = Database(settings.database_path)
     llm = LLMRouter(settings)
-    registry = create_default_registry()
+    registry = create_default_registry(researcher=llm)
 
     bot = PersonalAgentBot(
         settings=settings,

@@ -143,3 +143,39 @@ async def test_agy_nonzero_exit_raises_llm_error(tmp_path) -> None:
     router = LLMRouter(settings)
     with pytest.raises(LLMError, match="quota exceeded"):
         await router.decide(user_message="hello", skill_descriptions="s", jobs=[])
+
+
+@pytest.mark.asyncio
+async def test_agy_research_uses_sandboxed_auto_mode(tmp_path) -> None:
+    captured_args = tmp_path / "research_args.json"
+    fake_agy = tmp_path / "fake_agy_research.py"
+    fake_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"Path({str(captured_args)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "print(json.dumps({'status': 'SUCCESS', 'response': 'Best deal: [Best Buy](https://bestbuy.ca) $249 CAD'}))\n"
+    )
+    fake_agy.chmod(0o755)
+
+    wrapper = tmp_path / "fake_agy_research"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {fake_agy} \"$@\"\n")
+    wrapper.chmod(0o755)
+
+    settings = Settings(
+        discord_bot_token="test",
+        allowed_user_ids={1},
+        agy_bin=str(wrapper),
+        agy_research_effort="medium",
+        agy_research_timeout_seconds=120.0,
+    )
+    router = LLMRouter(settings)
+    answer = await router.research(query="best deal for AirPods Pro 2 in Canada")
+    assert "Best Buy" in answer and "$249 CAD" in answer
+
+    args = json.loads(captured_args.read_text())
+    assert "--mode" in args and args[args.index("--mode") + 1] == "auto"
+    assert "--sandbox" in args
+    assert "--disable-slash-commands" in args
+    assert "--effort" in args and args[args.index("--effort") + 1] == "medium"
+    assert "--print-timeout" in args and args[args.index("--print-timeout") + 1] == "120s"

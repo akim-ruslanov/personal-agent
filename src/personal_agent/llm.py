@@ -1,4 +1,4 @@
-"""Antigravity CLI (`agy`) backend using headless JSON mode + SQLite multi-turn history."""
+"""Antigravity CLI (`agy`) backend for fast intent routing and sandboxed web research."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ ActionName = Literal[
     "resume_job",
     "delete_job",
     "run_now",
+    "research",
     "chat",
 ]
 VALID_ACTIONS: frozenset[str] = frozenset(get_args(ActionName))
@@ -48,6 +49,7 @@ class AgentDecision:
     interval_minutes: int | None = None
     config: dict[str, Any] | None = None
     job_id: int | None = None
+    query: str | None = None
 
 
 def _format_exception(exc: Exception) -> str:
@@ -56,7 +58,7 @@ def _format_exception(exc: Exception) -> str:
 
 
 def extract_json_object(text: str) -> dict[str, Any]:
-    """Extract the decision JSON object from `agy --output-format json` or raw model text."""
+    """Extract the decision/payload JSON object from `agy --output-format json` or raw model text."""
     cleaned = text.strip()
     if not cleaned:
         raise ValueError("Empty LLM response")
@@ -79,10 +81,44 @@ def extract_json_object(text: str) -> dict[str, Any]:
     raise ValueError(f"Could not find a valid JSON object in response: {cleaned[:200]!r}")
 
 
+def extract_response_text(stdout: str) -> str:
+    """Extract plain markdown/text answer from `agy --output-format json` output."""
+    cleaned = stdout.strip()
+    if not cleaned:
+        raise ValueError("Empty response from agy CLI")
+
+    decoder = json.JSONDecoder()
+    idx = cleaned.find("{")
+    if idx != -1:
+        try:
+            parsed, _ = decoder.raw_decode(cleaned, idx)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            _check_envelope_status(parsed)
+            for field in ("response", "result"):
+                val = parsed.get(field)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+            structured = parsed.get("structured_output")
+            if isinstance(structured, dict):
+                return json.dumps(structured, indent=2, ensure_ascii=False)
+    return cleaned
+
+
+def _check_envelope_status(parsed: dict[str, Any]) -> None:
+    status = str(parsed.get("status") or "").upper()
+    if status and status not in {"SUCCESS", "OK"}:
+        detail = parsed.get("error") or parsed.get("message") or status
+        raise RuntimeError(f"agy returned status={status}: {detail}")
+
+
 def _unwrap_envelope(parsed: dict[str, Any]) -> dict[str, Any]:
     """Unwrap `agy --output-format json` envelope fields (`structured_output`, `response`, `result`)."""
-    if "action" in parsed:
+    if "action" in parsed or "findings" in parsed:
         return parsed
+
+    _check_envelope_status(parsed)
 
     structured = parsed.get("structured_output")
     if isinstance(structured, dict):
@@ -92,11 +128,6 @@ def _unwrap_envelope(parsed: dict[str, Any]) -> dict[str, Any]:
         inner = parsed.get(field)
         if isinstance(inner, str) and inner.strip():
             return extract_json_object(inner)
-
-    status = str(parsed.get("status") or "").upper()
-    if status and status not in {"SUCCESS", "OK"}:
-        detail = parsed.get("error") or parsed.get("message") or status
-        raise RuntimeError(f"agy returned status={status}: {detail}")
 
     return parsed
 
@@ -171,7 +202,7 @@ def build_prompt(
 
     return f"""You are a concise personal workflow agent controlled via Discord.
 Interpret the user's message and reply with ONLY a single valid JSON object (no prose outside JSON).
-Do NOT run shell commands, call tools, or inspect local files; answer strictly from the context below.
+Do NOT run shell commands, search the web, or inspect local files during this routing step; return the JSON action immediately.
 
 Return schema:
 {{
@@ -181,15 +212,17 @@ Return schema:
   "interval_minutes": integer or null (minimum 5, default {default_interval_minutes}),
   "config": object or null (skill-specific config for create_job, or partial fields to update for update_job),
   "job_id": integer or null (for update_job, pause_job, resume_job, delete_job, run_now),
+  "query": "detailed live web research instruction or null (required for action 'research')",
   "reply": "helpful response to show the user (markdown links allowed)"
 }}
 
-Rules:
-- If the user asks to watch/track/monitor something supported by a skill, use action "create_job".
-- If the user asks to show, filter, compare, or analyze listings already tracked in current_thread_tracked_listings, use action "chat" and put the formatted analysis/list directly in "reply".
-- If essential details are genuinely missing (e.g. no Craigslist area/city and no URL), use action "chat" and ask one concise clarifying question.
+Routing rules:
+- Use action "create_job" when the user wants ongoing/recurring tracking, monitoring, or alerts:
+  - Prefer skill "craigslist" specifically for Craigslist area searches or craigslist.org URLs.
+  - Use skill "web_watch" for ANY other recurring price tracking, multi-site deal hunting (e.g. AirPods across retailers), flight price tracking, product restocks, or general web/news alerts.
+- Use action "research" when the user asks a ONE-OFF question that needs live web information right now (e.g. "find the best deal for AirPods Pro right now", "cheapest flights YVR to Tokyo in October", "compare current prices for X") without asking for ongoing monitoring. Put a clear, self-contained search brief in "query" and a brief status ack in "reply".
+- Use action "chat" when answering from existing context (e.g. summarizing/filtering current_thread_tracked_listings) or asking one concise clarifying question if essential details are missing.
 - If current_thread_job_id is set and the user says things like "pause this", "change max price to 300", "check now", or "delete", set job_id to current_thread_job_id.
-- Never invent unsupported skills. If the user asks for a workflow not yet implemented, use action "chat" and explain what skills exist.
 - Keep "name" short (under 70 characters) because it is used as the Discord thread title.
 
 Available skills:
@@ -204,7 +237,7 @@ Current context:
 
 
 class LLMRouter:
-    """Invokes local Antigravity CLI (`agy`) in headless JSON print mode."""
+    """Invokes local Antigravity CLI (`agy`) for fast routing and sandboxed web research."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -219,6 +252,10 @@ class LLMRouter:
             ready=resolved is not None,
             binary=resolved or self.settings.agy_bin,
         )
+
+    @property
+    def provider_label(self) -> str:
+        return f"agy ({self.settings.agy_model or 'default'})"
 
     async def decide(
         self,
@@ -241,18 +278,79 @@ class LLMRouter:
         )
 
         try:
-            stdout = await self._run_agy(prompt)
+            stdout = await self._run_agy(
+                prompt,
+                mode="plan",
+                sandbox=False,
+                effort=self.settings.agy_effort,
+                timeout_seconds=self.settings.agy_timeout_seconds,
+            )
             raw = extract_json_object(stdout)
         except Exception as exc:
             detail = _format_exception(exc)
-            logger.error("agy CLI call failed: %s", detail, exc_info=True)
+            logger.error("agy routing call failed: %s", detail, exc_info=True)
             raise LLMError(f"agy CLI failed: {detail}") from exc
 
-        model_label = self.settings.agy_model or "default"
-        return self._parse_decision(raw, provider=f"agy ({model_label})")
+        return self._parse_decision(raw, provider=self.provider_label)
 
-    async def _run_agy(self, prompt: str) -> str:
-        timeout_secs = max(5, int(self.settings.agy_timeout_seconds))
+    async def research(
+        self,
+        *,
+        query: str,
+        history: list[ChatMessage] | None = None,
+    ) -> str:
+        """Run one-off live web research in sandboxed auto mode and return markdown text."""
+        history_block = _format_history_block(history)
+        prompt = (
+            "You are a helpful personal shopping, travel, and research assistant replying in Discord.\n"
+            "Use web search (and fetch pages if helpful) to find accurate, up-to-date prices, deals, or facts.\n"
+            "Do NOT modify any local files.\n"
+            "Format your answer concisely in Discord-friendly markdown with clickable links `[Title](https://...)`, "
+            "clear prices (with currency), retailer/airline names, and a quick recommendation of the best option.\n"
+            "If live exact prices cannot be verified for a site (e.g. dynamic flight calendars), say so honestly "
+            "and share the best verifiable deals/links you found.\n\n"
+            f"{history_block}Research request:\n{query}\n"
+        )
+        try:
+            stdout = await self._run_agy(
+                prompt,
+                mode="auto",
+                sandbox=True,
+                effort=self.settings.agy_research_effort,
+                timeout_seconds=self.settings.agy_research_timeout_seconds,
+            )
+            return extract_response_text(stdout)
+        except Exception as exc:
+            detail = _format_exception(exc)
+            logger.error("agy research call failed: %s", detail, exc_info=True)
+            raise LLMError(f"agy research failed: {detail}") from exc
+
+    async def research_json(self, prompt: str) -> dict[str, Any]:
+        """Run sandboxed web research and extract a structured JSON object (used by web_watch)."""
+        try:
+            stdout = await self._run_agy(
+                prompt,
+                mode="auto",
+                sandbox=True,
+                effort=self.settings.agy_research_effort,
+                timeout_seconds=self.settings.agy_research_timeout_seconds,
+            )
+            return extract_json_object(stdout)
+        except Exception as exc:
+            detail = _format_exception(exc)
+            logger.error("agy structured research call failed: %s", detail, exc_info=True)
+            raise LLMError(f"agy web_watch failed: {detail}") from exc
+
+    async def _run_agy(
+        self,
+        prompt: str,
+        *,
+        mode: str,
+        sandbox: bool,
+        effort: str,
+        timeout_seconds: float,
+    ) -> str:
+        timeout_secs = max(5, int(timeout_seconds))
         cmd = [
             self.settings.agy_bin,
             "-p",
@@ -260,15 +358,17 @@ class LLMRouter:
             "--output-format",
             "json",
             "--mode",
-            "plan",
+            mode,
             "--disable-slash-commands",
             "--print-timeout",
             f"{timeout_secs}s",
         ]
+        if sandbox:
+            cmd.append("--sandbox")
         if self.settings.agy_model:
             cmd.extend(["--model", self.settings.agy_model])
-        if self.settings.agy_effort:
-            cmd.extend(["--effort", self.settings.agy_effort])
+        if effort:
+            cmd.extend(["--effort", effort])
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -279,7 +379,7 @@ class LLMRouter:
         try:
             stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 proc.communicate(),
-                timeout=self.settings.agy_timeout_seconds + 10.0,
+                timeout=timeout_seconds + 15.0,
             )
         except asyncio.TimeoutError as exc:
             proc.kill()
@@ -290,7 +390,7 @@ class LLMRouter:
             )
             suffix = f" | output: {detail[:300]}" if detail else ""
             raise TimeoutError(
-                f"agy CLI timed out after {self.settings.agy_timeout_seconds:.0f}s{suffix}"
+                f"agy CLI timed out after {timeout_seconds:.0f}s{suffix}"
             ) from exc
 
         stdout = stdout_bytes.decode("utf-8", errors="replace").strip()
@@ -312,6 +412,7 @@ class LLMRouter:
         config = raw.get("config")
         skill = raw.get("skill")
         name = raw.get("name")
+        query = raw.get("query")
 
         return AgentDecision(
             action=action,
@@ -322,4 +423,5 @@ class LLMRouter:
             interval_minutes=max(5, int(interval)) if interval is not None else None,
             config=config if isinstance(config, dict) else None,
             job_id=int(job_id) if job_id is not None else None,
+            query=str(query).strip() if query else None,
         )

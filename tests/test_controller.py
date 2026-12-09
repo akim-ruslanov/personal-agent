@@ -97,6 +97,19 @@ def test_controller_unified_workflow_actions_and_formatting() -> None:
         del_out = controller.handle_decision(AgentDecision(action="delete_job"), thread_job=updated)
         assert "Deleted" in del_out.reply
         assert db.get_job(job.id) is None
+
+        # One-off research action forwards research_query
+        research_out = controller.handle_decision(
+            AgentDecision(
+                action="research",
+                query="best deal for AirPods Pro 2 in Canada",
+                reply="Searching across retailers...",
+                provider="agy (default)",
+            ),
+            thread_job=None,
+        )
+        assert research_out.research_query == "best deal for AirPods Pro 2 in Canada"
+        assert "Searching across retailers" in research_out.reply
     finally:
         db.close()
 

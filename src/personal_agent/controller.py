@@ -11,14 +11,17 @@ from personal_agent.skills import Skill, SkillRegistry
 
 HELP_TEXT = (
     "**Personal Agent Commands**\n"
-    "Just write in plain English (e.g. *\"watch craigslist bikes in seattle under $400 "
-    "and alert me on new listings or price drops\"*).\n\n"
+    "Just write in plain English! Examples:\n"
+    "- *\"Find the best deal for AirPods Pro 2 in Canada right now\"* *(one-off live research)*\n"
+    "- *\"Track AirPods Pro 2 across Best Buy, Amazon, and Costco every 6 hours under $250\"* *(web watcher)*\n"
+    "- *\"Track YVR to Tokyo round-trip flights in October and alert me under $900\"* *(web watcher)*\n"
+    "- *\"Watch Craigslist bikes in Seattle under $400 for new posts or price drops\"* *(Craigslist watcher)*\n\n"
     "**Quick commands (no LLM needed):**\n"
-    "- `!status` — bot health, agy CLI status, and next scheduled run\n"
+    "- `!status` — bot health, `agy` CLI status, and next scheduled run\n"
     "- `!jobs` — list all workflows\n"
     "- `!check [id]` — run a workflow now (defaults to this thread)\n"
     "- `!pause [id]` / `!resume [id]` — pause or resume a workflow\n"
-    "- `!delete [id]` — delete a workflow\n"
+    "- `!delete [id]` — delete a workflow and its tracked items\n"
     "- `!reset` — clear recent chat memory for this channel/thread"
 )
 
@@ -48,6 +51,7 @@ class ActionOutcome:
     reply: str
     run_job_id: int | None = None
     create_spec: CreateJobSpec | None = None
+    research_query: str | None = None
 
 
 def chunk_text(text: str, limit: int = 1950) -> list[str]:
@@ -190,6 +194,12 @@ class WorkflowController:
 
         if decision.action == "chat":
             return ActionOutcome(reply=f"{decision.reply}{note}")
+
+        if decision.action == "research":
+            query = (decision.query or "").strip()
+            if not query:
+                return ActionOutcome(reply=f"{decision.reply}{note}")
+            return ActionOutcome(reply=f"{decision.reply}{note}", research_query=query)
 
         if decision.action == "list_jobs":
             return ActionOutcome(reply=f"{format_jobs_list(self.db, self.registry)}{note}")

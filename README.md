@@ -5,7 +5,10 @@ A minimal, single-process personal workflow agent you talk to over **Discord**.
 - **One Discord thread per workflow** (reply right inside a thread to pause, tweak filters, ask about tracked listings, check now, or delete).
 - **LLM:** Local **Antigravity CLI (`agy`)** in headless JSON mode (`--mode plan --disable-slash-commands`) using your **Google AI Pro** subscription, with persistent multi-turn chat history per Discord channel/thread stored in SQLite.
 - **SQLite + in-process async scheduler:** Batched WAL-mode SQLite writes, jittered exponential backoff on fetch errors, state-change-only error alerts, and auto-pause after 5 consecutive failures.
-- **Modular skills (`src/personal_agent/skills/`):** Ships with a lightweight **Craigslist Watcher** (`httpx` + `beautifulsoup4`) that tracks new listings and price changes.
+- **Modular skills (`src/personal_agent/skills/`):**
+  - **General AI Web Watcher (`web_watch`)** — powered by `agy --mode auto --sandbox`, tracks deals across multiple retailers (e.g. AirPods), flight prices, restocks, or any web-searchable criteria with target-price & price-drop alerts.
+  - **One-Off Live Research (`research`)** — ask for current best deals or flight prices without creating a recurring tracker.
+  - **Craigslist Watcher (`craigslist`)** — fast, zero-LLM HTTP + BeautifulSoup watcher for Craigslist areas/URLs.
 
 ## Setup
 
@@ -72,8 +75,10 @@ Configure the GitHub repository secrets/variables:
 
 ## Example Discord Prompts
 In a server text channel:
-- *"Keep track of all craigslist bike listings in seattle under $400 and notify me on new posts or price drops"*
-- *"Watch https://sfbay.craigslist.org/search/ela?query=mac+mini every 15 minutes and alert me on price changes"*
+- *"Find the best deal for AirPods Pro 2 across Canadian retailers right now"* *(one-off live research)*
+- *"Track AirPods Pro 2 across Best Buy, Amazon, and Costco every 6 hours and alert me if they drop under $250 CAD"* *(AI web watcher)*
+- *"Track round-trip flights from YVR to Tokyo in October and notify me if anything appears under $900 CAD"* *(AI web watcher)*
+- *"Keep track of all craigslist bike listings in seattle under $400 and notify me on new posts or price drops"* *(Craigslist watcher)*
 
 Inside a workflow's thread:
 - *"Lower the max price to $320"*

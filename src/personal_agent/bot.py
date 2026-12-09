@@ -145,7 +145,7 @@ class PersonalAgentBot(discord.Client):
                 decision = await self._ask_llm(message, content, thread_job)
                 if decision is None:
                     return
-                await self._dispatch_decision(message, decision, thread_job)
+                await self._dispatch_decision(message, decision, thread_job, user_text=content)
 
     def _extract_content(self, message: discord.Message) -> str:
         content = (message.content or "").strip()
@@ -226,7 +226,7 @@ class PersonalAgentBot(discord.Client):
             await message.reply(f"I couldn't reach `agy` CLI right now:\n`{exc}`")
             return None
 
-        if self.settings.agy_history_limit > 0:
+        if self.settings.agy_history_limit > 0 and decision.action != "research":
             self.db.append_chat_turn(
                 message.channel.id,
                 user_text=content,
@@ -240,6 +240,8 @@ class PersonalAgentBot(discord.Client):
         message: discord.Message,
         decision: AgentDecision,
         thread_job: Job | None,
+        *,
+        user_text: str | None = None,
     ) -> None:
         outcome = self.controller.handle_decision(decision, thread_job)
 
@@ -250,10 +252,44 @@ class PersonalAgentBot(discord.Client):
         if outcome.reply:
             await self._reply_chunked(message, outcome.reply)
 
+        if outcome.research_query is not None:
+            await self._run_live_research(message, outcome.research_query, user_text=user_text)
+            return
+
         if outcome.run_job_id is not None:
             result = await self.scheduler.run_job(outcome.run_job_id)
             if result is not None and not result.notifications:
                 await message.reply(f"No new alerts. ({result.summary})")
+
+    async def _run_live_research(
+        self,
+        message: discord.Message,
+        query: str,
+        *,
+        user_text: str | None,
+    ) -> None:
+        history = self.db.get_chat_history(
+            message.channel.id,
+            limit=self.settings.agy_history_limit,
+        )
+        try:
+            answer = await self.llm.research(query=query, history=history)
+        except LLMError as exc:
+            await message.reply(f"Live research failed:\n`{exc}`")
+            return
+
+        if self.settings.agy_history_limit > 0:
+            self.db.append_chat_turn(
+                message.channel.id,
+                user_text=user_text or query,
+                model_text=answer,
+                max_messages=self.settings.agy_history_limit * 2,
+            )
+
+        await self._reply_chunked(
+            message,
+            f"{answer}\n-# via {self.llm.provider_label} • live web research",
+        )
 
     async def _create_job(self, message: discord.Message, spec: CreateJobSpec) -> None:
         thread: discord.Thread | None = None

@@ -29,7 +29,9 @@ class Settings:
     agy_bin: str = "agy"
     agy_model: str | None = None
     agy_effort: str = "low"
+    agy_research_effort: str = "medium"
     agy_timeout_seconds: float = 60.0
+    agy_research_timeout_seconds: float = 180.0
     agy_history_limit: int = 12
 
     database_path: Path = Path("data/agent.db")
@@ -46,6 +48,7 @@ class Settings:
         allowed_channels = _parse_int_set(os.getenv("ALLOWED_CHANNEL_IDS"))
         agy_model = os.getenv("AGY_MODEL", "").strip() or None
         agy_effort = os.getenv("AGY_EFFORT", "low").strip().lower()
+        agy_research_effort = os.getenv("AGY_RESEARCH_EFFORT", "medium").strip().lower()
 
         return cls(
             discord_bot_token=token,
@@ -54,7 +57,9 @@ class Settings:
             agy_bin=os.getenv("AGY_BIN", "agy").strip() or "agy",
             agy_model=agy_model,
             agy_effort=agy_effort,
+            agy_research_effort=agy_research_effort,
             agy_timeout_seconds=float(os.getenv("AGY_TIMEOUT_SECONDS", "60")),
+            agy_research_timeout_seconds=float(os.getenv("AGY_RESEARCH_TIMEOUT_SECONDS", "180")),
             agy_history_limit=max(0, int(os.getenv("AGY_HISTORY_LIMIT", "12"))),
             database_path=Path(os.getenv("DATABASE_PATH", "data/agent.db")),
             scheduler_poll_seconds=float(os.getenv("SCHEDULER_POLL_SECONDS", "15")),
