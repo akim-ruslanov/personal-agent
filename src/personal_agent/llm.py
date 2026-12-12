@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
@@ -50,6 +52,44 @@ class AgentDecision:
     config: dict[str, Any] | None = None
     job_id: int | None = None
     query: str | None = None
+
+
+_SAFE_ENV_EXACT = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "LANG",
+        "TERM",
+        "TZ",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    }
+)
+_SAFE_ENV_PREFIXES = ("LC_", "XDG_", "AGY_")
+
+
+def _build_agy_env() -> dict[str, str]:
+    """Return a minimal subprocess environment excluding Discord/app secrets."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key in _SAFE_ENV_EXACT or key.startswith(_SAFE_ENV_PREFIXES)
+    }
 
 
 def _format_exception(exc: Exception) -> str:
@@ -360,8 +400,13 @@ class LLMRouter:
         timeout_seconds: float,
     ) -> str:
         timeout_secs = max(5, int(timeout_seconds))
+        agy_bin = (
+            os.path.abspath(self.settings.agy_bin)
+            if os.sep in self.settings.agy_bin
+            else self.settings.agy_bin
+        )
         cmd = [
-            self.settings.agy_bin,
+            agy_bin,
             "-p",
             prompt,
             "--output-format",
@@ -379,28 +424,31 @@ class LLMRouter:
         if effort:
             cmd.extend(["--effort", effort])
 
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                proc.communicate(),
-                timeout=timeout_seconds + 15.0,
+        with tempfile.TemporaryDirectory(prefix="personal-agent-agy-") as workdir:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=workdir,
+                env=_build_agy_env(),
             )
-        except asyncio.TimeoutError as exc:
-            proc.kill()
-            partial_out, partial_err = await proc.communicate()
-            detail = (
-                partial_err.decode("utf-8", errors="replace").strip()
-                or partial_out.decode("utf-8", errors="replace").strip()
-            )
-            suffix = f" | output: {detail[:300]}" if detail else ""
-            raise TimeoutError(
-                f"agy CLI timed out after {timeout_seconds:.0f}s{suffix}"
-            ) from exc
+            try:
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                    proc.communicate(),
+                    timeout=timeout_seconds + 15.0,
+                )
+            except asyncio.TimeoutError as exc:
+                proc.kill()
+                partial_out, partial_err = await proc.communicate()
+                detail = (
+                    partial_err.decode("utf-8", errors="replace").strip()
+                    or partial_out.decode("utf-8", errors="replace").strip()
+                )
+                suffix = f" | output: {detail[:300]}" if detail else ""
+                raise TimeoutError(
+                    f"agy CLI timed out after {timeout_seconds:.0f}s{suffix}"
+                ) from exc
 
         stdout = stdout_bytes.decode("utf-8", errors="replace").strip()
         stderr = stderr_bytes.decode("utf-8", errors="replace").strip()
