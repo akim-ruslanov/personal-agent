@@ -319,7 +319,10 @@ class PersonalAgentBot(discord.Client):
             self._record_chat_turn(message.channel.id, user_text, outcome.reply)
 
         if outcome.run_job_id is not None:
-            result = await self.scheduler.run_job(outcome.run_job_id)
+            if self.scheduler.is_job_running(outcome.run_job_id):
+                await message.reply(f"Workflow `#{outcome.run_job_id}` is already running a check.")
+                return
+            result = await self.scheduler.run_job(outcome.run_job_id, force_notify_error=True)
             if result is not None and not result.notifications:
                 await message.reply(f"No new alerts. ({result.summary})")
 
