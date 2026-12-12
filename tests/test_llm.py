@@ -223,3 +223,61 @@ async def test_agy_subprocess_isolates_cwd_and_strips_secrets(tmp_path, monkeypa
     assert info["env"].get("AGY_CUSTOM_FLAG") == "keep-me"
     assert info["cwd"] != os.getcwd()
     assert not Path(info["cwd"]).exists()
+
+
+@pytest.mark.asyncio
+async def test_decide_wraps_malformed_decision_fields_in_llm_error_and_parses_hash_ids(tmp_path) -> None:
+    response_file = tmp_path / "resp.json"
+    fake_agy = tmp_path / "fake_agy_parse.py"
+    fake_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        f"print(Path({str(response_file)!r}).read_text())\n"
+    )
+    fake_agy.chmod(0o755)
+    wrapper = tmp_path / "fake_agy_parse"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {fake_agy} \"$@\"\n")
+    wrapper.chmod(0o755)
+
+    router = LLMRouter(
+        Settings(discord_bot_token="test", allowed_user_ids={1}, agy_bin=str(wrapper))
+    )
+
+    # `#`-prefixed job_id and empty interval_minutes parse cleanly
+    response_file.write_text(
+        json.dumps(
+            {
+                "status": "SUCCESS",
+                "response": json.dumps(
+                    {
+                        "action": "pause_job",
+                        "job_id": "#3",
+                        "interval_minutes": "",
+                        "reply": "Pausing.",
+                    }
+                ),
+            }
+        )
+    )
+    decision = await router.decide(user_message="pause #3", skill_descriptions="s", jobs=[])
+    assert decision.action == "pause_job"
+    assert decision.job_id == 3
+    assert decision.interval_minutes is None
+
+    # Unparseable job_id raises LLMError (not raw ValueError)
+    response_file.write_text(
+        json.dumps(
+            {
+                "status": "SUCCESS",
+                "response": json.dumps(
+                    {
+                        "action": "pause_job",
+                        "job_id": "not-a-number",
+                        "reply": "Pausing.",
+                    }
+                ),
+            }
+        )
+    )
+    with pytest.raises(LLMError, match="ValueError"):
+        await router.decide(user_message="pause it", skill_descriptions="s", jobs=[])
