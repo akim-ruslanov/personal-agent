@@ -139,9 +139,10 @@ async def test_web_watch_baseline_target_filtering_and_price_drop() -> None:
         job = db.mark_job_run(job.id, mark_initialized=True)
         assert job is not None
 
-        # Second run passes prior item_keys to researcher and alerts on Best Buy drop + Costco new match (skips Walmart $299)
+        # Second run passes unprefixed prior item_keys to researcher and alerts on Best Buy drop + Costco new match (skips Walmart $299)
         res2 = await skill.run(job, db)
-        assert "bestbuy-airpods-pro-2" in researcher.prompts[1]
+        assert '"item_key": "bestbuy-airpods-pro-2"' in researcher.prompts[1]
+        assert '"item_key": "web:bestbuy-airpods-pro-2"' not in researcher.prompts[1]
         assert res2.baseline is False
         assert len(res2.notifications) == 2
 
@@ -152,5 +153,61 @@ async def test_web_watch_baseline_target_filtering_and_price_drop() -> None:
         assert "CAD" in by_kind["price_change"].description
         assert by_kind["new"].title == "AirPods Pro 2 (Costco)"
         assert by_kind["new"].price == 245.0
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_web_watch_reused_prefixed_item_key_does_not_double_prefix() -> None:
+    researcher = _FakeResearcher(
+        [
+            {
+                "summary": "Initial check.",
+                "findings": [
+                    {
+                        "item_key": "bestbuy-airpods-pro-2",
+                        "title": "AirPods Pro 2 (Best Buy)",
+                        "url": "https://www.bestbuy.ca/en-ca/product/airpods-pro-2",
+                        "price": 289.99,
+                        "source": "Best Buy",
+                    },
+                ],
+            },
+            {
+                "summary": "Price dropped.",
+                "findings": [
+                    {
+                        "item_key": "web:bestbuy-airpods-pro-2",
+                        "title": "AirPods Pro 2 (Best Buy)",
+                        "url": "https://www.bestbuy.ca/en-ca/product/airpods-pro-2",
+                        "price": 239.99,
+                        "source": "Best Buy",
+                    },
+                ],
+            },
+        ]
+    )
+
+    db = Database(":memory:")
+    try:
+        skill = WebWatchSkill(researcher)
+        job = db.create_job(
+            name="AirPods Watch",
+            skill="web_watch",
+            config=skill.validate_config({"query": "AirPods Pro 2", "target_price": 250}),
+            interval_minutes=360,
+            channel_id=1,
+            thread_id=2,
+        )
+        await skill.run(job, db)
+        job = db.mark_job_run(job.id, mark_initialized=True)
+        assert job is not None
+
+        res2 = await skill.run(job, db)
+        assert len(res2.notifications) == 1
+        assert res2.notifications[0].kind == "price_change"
+        assert res2.notifications[0].old_price == 289.99
+        assert res2.notifications[0].price == 239.99
+        assert list(db.get_seen_items(job.id).keys()) == ["web:bestbuy-airpods-pro-2"]
     finally:
         db.close()
