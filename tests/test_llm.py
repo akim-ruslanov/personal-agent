@@ -7,7 +7,7 @@ import pytest
 
 from personal_agent.config import Settings
 from personal_agent.db import ChatMessage
-from personal_agent.llm import LLMError, LLMRouter, extract_json_object
+from personal_agent.llm import LLMError, LLMRouter, extract_json_object, extract_response_text
 
 
 def test_extract_json_object_variants() -> None:
@@ -41,6 +41,14 @@ def test_extract_json_object_variants() -> None:
     parsed_tricky = extract_json_object(tricky)
     assert parsed_tricky["action"] == "chat"
     assert "{a: 1}" in parsed_tricky["reply"]
+
+
+def test_extract_response_text_skips_leading_non_json_braces() -> None:
+    stdout = (
+        "[info] loaded config {mode: auto}\n"
+        '{"status": "SUCCESS", "response": "Best price is $249 CAD."}'
+    )
+    assert extract_response_text(stdout) == "Best price is $249 CAD."
 
 
 @pytest.mark.asyncio

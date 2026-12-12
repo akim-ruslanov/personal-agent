@@ -128,12 +128,16 @@ def extract_response_text(stdout: str) -> str:
         raise ValueError("Empty response from agy CLI")
 
     decoder = json.JSONDecoder()
-    idx = cleaned.find("{")
-    if idx != -1:
+    pos = 0
+    while True:
+        idx = cleaned.find("{", pos)
+        if idx == -1:
+            break
         try:
             parsed, _ = decoder.raw_decode(cleaned, idx)
         except json.JSONDecodeError:
-            parsed = None
+            pos = idx + 1
+            continue
         if isinstance(parsed, dict):
             _check_envelope_status(parsed)
             for field in ("response", "result"):
@@ -143,6 +147,7 @@ def extract_response_text(stdout: str) -> str:
             structured = parsed.get("structured_output")
             if isinstance(structured, dict):
                 return json.dumps(structured, indent=2, ensure_ascii=False)
+        pos = idx + 1
     return cleaned
 
 

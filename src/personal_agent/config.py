@@ -9,6 +9,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+def _env_str(name: str, default: str) -> str:
+    return os.getenv(name, "").strip() or default
+
+
 def _parse_int_set(raw: str | None) -> set[int]:
     if not raw:
         return set()
@@ -61,15 +65,15 @@ class Settings:
             agy_model=agy_model,
             agy_effort=agy_effort,
             agy_research_effort=agy_research_effort,
-            agy_timeout_seconds=float(os.getenv("AGY_TIMEOUT_SECONDS", "60")),
-            agy_research_timeout_seconds=float(os.getenv("AGY_RESEARCH_TIMEOUT_SECONDS", "180")),
-            agy_history_limit=max(0, int(os.getenv("AGY_HISTORY_LIMIT", "12"))),
-            default_region=os.getenv("DEFAULT_REGION", "Canada").strip() or "Canada",
-            default_currency=(os.getenv("DEFAULT_CURRENCY", "CAD").strip().upper() or "CAD"),
-            database_path=Path(os.getenv("DATABASE_PATH", "data/agent.db")),
-            scheduler_poll_seconds=float(os.getenv("SCHEDULER_POLL_SECONDS", "15")),
-            default_interval_minutes=max(5, int(os.getenv("DEFAULT_INTERVAL_MINUTES", "30"))),
-            log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+            agy_timeout_seconds=float(_env_str("AGY_TIMEOUT_SECONDS", "60")),
+            agy_research_timeout_seconds=float(_env_str("AGY_RESEARCH_TIMEOUT_SECONDS", "180")),
+            agy_history_limit=max(0, int(_env_str("AGY_HISTORY_LIMIT", "12"))),
+            default_region=_env_str("DEFAULT_REGION", "Canada"),
+            default_currency=_env_str("DEFAULT_CURRENCY", "CAD").upper(),
+            database_path=Path(_env_str("DATABASE_PATH", "data/agent.db")),
+            scheduler_poll_seconds=float(_env_str("SCHEDULER_POLL_SECONDS", "15")),
+            default_interval_minutes=max(5, int(_env_str("DEFAULT_INTERVAL_MINUTES", "30"))),
+            log_level=_env_str("LOG_LEVEL", "INFO").upper(),
         )
 
     def validate_for_bot(self) -> None:

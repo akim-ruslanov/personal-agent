@@ -25,7 +25,15 @@ DEFAULT_HEADERS = {
 }
 
 POST_ID_RE = re.compile(r"/(\d{7,12})\.html")
-PRICE_RE = re.compile(r"\$\s*([\d,]+(?:\.\d{1,2})?)")
+PRICE_RE = re.compile(
+    r"(?:(?:(?:CA|US|AU|NZ)\$|[$€£¥])\s*|\b(?:CAD|USD|EUR|GBP|AUD|JPY)\s+)([\d,]+(?:\.\d{1,2})?)",
+    re.IGNORECASE,
+)
+PRICE_SUFFIX_RE = re.compile(
+    r"^\s*([+-]?[\d,]+(?:\.\d{1,2})?)\s*(?:CAD|USD|EUR|GBP|AUD|JPY)\s*$",
+    re.IGNORECASE,
+)
+PLAIN_NUMBER_RE = re.compile(r"^[+-]?[\d,]+(?:\.\d+)?$")
 
 NotifyMode = Literal["both", "new", "price_change"]
 
@@ -179,7 +187,7 @@ class CraigslistConfig:
 
 
 def parse_price(raw: str | int | float | None) -> float | None:
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
         return float(raw)
@@ -189,9 +197,11 @@ def parse_price(raw: str | int | float | None) -> float | None:
     match = PRICE_RE.search(text)
     if match:
         return float(match.group(1).replace(",", ""))
-    plain = text.replace(",", "").strip()
-    if plain.replace(".", "", 1).isdigit():
-        return float(plain)
+    suffix_match = PRICE_SUFFIX_RE.match(text)
+    if suffix_match:
+        return float(suffix_match.group(1).replace(",", ""))
+    if PLAIN_NUMBER_RE.match(text):
+        return float(text.replace(",", ""))
     return None
 
 
