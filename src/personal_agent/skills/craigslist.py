@@ -208,7 +208,8 @@ def extract_item_key(url: str) -> str:
     if match:
         return f"cl:{match.group(1)}"
     parsed = urlparse(url)
-    return f"url:{parsed.netloc}{parsed.path}"
+    base = f"url:{parsed.netloc}{parsed.path}"
+    return f"{base}#{parsed.fragment}" if parsed.fragment else base
 
 
 def normalize_subdomain(raw: str) -> str:
@@ -299,11 +300,16 @@ def _parse_json_ld(soup: BeautifulSoup, base_url: str) -> list[SeenItemInput]:
                 if not title:
                     continue
                 raw_url = str(item.get("url") or elem.get("url") or "").strip()
-                url = urljoin(base_url, raw_url) if raw_url else f"{base_url}#item-{idx}"
                 offers = item.get("offers") if isinstance(item.get("offers"), dict) else {}
                 avail_at = offers.get("availableAtOrFrom")
                 addr = avail_at.get("address") if isinstance(avail_at, dict) else None
                 loc = addr.get("addressLocality") if isinstance(addr, dict) else None
+                if raw_url:
+                    url = urljoin(base_url, raw_url)
+                else:
+                    slug_src = f"{title}-{loc}" if loc else title
+                    slug = re.sub(r"[^a-z0-9]+", "-", slug_src.lower()).strip("-")[:64]
+                    url = f"{base_url}#{slug or f'item-{idx}'}"
                 items.append(
                     _make_listing(
                         title=title,

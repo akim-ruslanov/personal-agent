@@ -204,3 +204,25 @@ async def test_craigslist_fetch_blocks_off_domain_redirect_and_allows_craigslist
         skill = CraigslistSkill(http_client=client)
         _, listings = await skill.fetch_listings(cfg2)
     assert len(listings) == 2
+
+
+def test_parse_json_ld_preserves_multiple_urlless_listings() -> None:
+    html = """
+    <html><head>
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "ItemList",
+      "itemListElement": [
+        {"@type": "ListItem", "position": 1, "item": {"name": "Trek Domane", "offers": {"price": "350"}}},
+        {"@type": "ListItem", "position": 2, "item": {"name": "Giant Defy", "offers": {"price": "320"}}},
+        {"@type": "ListItem", "position": 3, "item": {"name": "Cannondale Synapse", "offers": {"price": "390"}}}
+      ]
+    }
+    </script>
+    </head><body></body></html>
+    """
+    listings = parse_craigslist_html(html, "https://seattle.craigslist.org/search/bia")
+    assert len(listings) == 3
+    assert len({item.item_key for item in listings}) == 3
+    assert [item.title for item in listings] == ["Trek Domane", "Giant Defy", "Cannondale Synapse"]
