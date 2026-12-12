@@ -5,6 +5,7 @@ import pytest
 
 from personal_agent.db import Database
 from personal_agent.skills.craigslist import (
+    CraigslistConfig,
     CraigslistSkill,
     build_search_url,
     parse_craigslist_html,
@@ -160,3 +161,46 @@ async def test_craigslist_baseline_new_listing_and_price_drop() -> None:
             assert new_alert.price == 380.0
     finally:
         db.close()
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://craigslist.org@169.254.169.254/latest/meta-data/",
+        "http://craigslist.org@127.0.0.1:8000/admin",
+        "https://craigslist.org.attacker.com/search/sss",
+        "https://evilcraigslist.org/search/sss",
+        "https://user:pass@seattle.craigslist.org/search/sss",
+        "file:///etc/passwd",
+    ],
+)
+def test_craigslist_url_rejects_ssrf_bypasses(bad_url: str) -> None:
+    with pytest.raises(ValueError, match="craigslist.org"):
+        CraigslistConfig.from_dict({"url": bad_url})
+
+
+@pytest.mark.asyncio
+async def test_craigslist_fetch_blocks_off_domain_redirect_and_allows_craigslist_redirect() -> None:
+    requested_hosts: list[str] = []
+
+    def bad_redirect_handler(request: httpx.Request) -> httpx.Response:
+        requested_hosts.append(request.url.host)
+        return httpx.Response(302, headers={"Location": "http://127.0.0.1:8080/internal"})
+
+    cfg = CraigslistConfig.from_dict({"url": "https://seattle.craigslist.org/search/bia"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(bad_redirect_handler)) as client:
+        skill = CraigslistSkill(http_client=client)
+        with pytest.raises(ValueError, match="non-craigslist.org"):
+            await skill.fetch_listings(cfg)
+    assert requested_hosts == ["seattle.craigslist.org"]
+
+    def good_redirect_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "craigslist.org":
+            return httpx.Response(302, headers={"Location": "https://seattle.craigslist.org/search/bia"})
+        return httpx.Response(200, text=STATIC_HTML_RUN_1)
+
+    cfg2 = CraigslistConfig.from_dict({"url": "https://craigslist.org/search/bia"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(good_redirect_handler)) as client:
+        skill = CraigslistSkill(http_client=client)
+        _, listings = await skill.fetch_listings(cfg2)
+    assert len(listings) == 2

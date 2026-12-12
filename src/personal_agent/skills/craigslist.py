@@ -30,6 +30,16 @@ PRICE_RE = re.compile(r"\$\s*([\d,]+(?:\.\d{1,2})?)")
 NotifyMode = Literal["both", "new", "price_change"]
 
 
+def is_valid_craigslist_url(url: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return host == "craigslist.org" or host.endswith(".craigslist.org")
+
+
 @dataclass(frozen=True)
 class CraigslistConfig:
     subdomain: str | None = None
@@ -52,8 +62,7 @@ class CraigslistConfig:
 
         if raw_url:
             candidate = str(raw_url).strip()
-            parsed = urlparse(candidate)
-            if parsed.scheme not in {"http", "https"} or "craigslist.org" not in parsed.netloc.lower():
+            if not is_valid_craigslist_url(candidate):
                 raise ValueError("Craigslist URL must be a valid craigslist.org link.")
             url = candidate
         elif raw_subdomain:
@@ -378,22 +387,40 @@ Config JSON fields:
     def format_config(self, config: dict[str, Any]) -> str:
         return CraigslistConfig.from_dict(config).format_summary()
 
+    async def _get_with_validated_redirects(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        max_redirects: int = 5,
+    ) -> httpx.Response:
+        current_url = url
+        for _ in range(max_redirects + 1):
+            if not is_valid_craigslist_url(current_url):
+                raise ValueError("Refusing to follow redirect to a non-craigslist.org URL.")
+            response = await client.get(
+                current_url,
+                headers=DEFAULT_HEADERS,
+                follow_redirects=False,
+                timeout=20.0,
+            )
+            if response.is_redirect and "location" in response.headers:
+                current_url = urljoin(str(response.url), response.headers["location"].strip())
+                continue
+            return response
+        raise ValueError("Too many redirects while fetching Craigslist search.")
+
     async def fetch_listings(self, cfg: CraigslistConfig) -> tuple[str, list[SeenItemInput]]:
         search_url = cfg.search_url()
         if self._http_client is not None:
-            response = await self._http_client.get(
-                search_url,
-                headers=DEFAULT_HEADERS,
-                follow_redirects=True,
-                timeout=20.0,
-            )
+            response = await self._get_with_validated_redirects(self._http_client, search_url)
         else:
             async with httpx.AsyncClient(
                 headers=DEFAULT_HEADERS,
-                follow_redirects=True,
+                follow_redirects=False,
                 timeout=20.0,
             ) as client:
-                response = await client.get(search_url)
+                response = await self._get_with_validated_redirects(client, search_url)
 
         response.raise_for_status()
         listings = parse_craigslist_html(response.text, str(response.url))
