@@ -437,9 +437,28 @@ class LLMRouter:
                     proc.communicate(),
                     timeout=timeout_seconds + 15.0,
                 )
+            except asyncio.CancelledError:
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                    await proc.wait()
+                raise
             except asyncio.TimeoutError as exc:
-                proc.kill()
-                partial_out, partial_err = await proc.communicate()
+                if proc.returncode is None:
+                    try:
+                        proc.kill()
+                    except ProcessLookupError:
+                        pass
+                try:
+                    partial_out, partial_err = await asyncio.wait_for(
+                        proc.communicate(),
+                        timeout=5.0,
+                    )
+                except asyncio.TimeoutError:
+                    await proc.wait()
+                    partial_out, partial_err = b"", b""
                 detail = (
                     partial_err.decode("utf-8", errors="replace").strip()
                     or partial_out.decode("utf-8", errors="replace").strip()
