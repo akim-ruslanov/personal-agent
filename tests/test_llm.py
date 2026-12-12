@@ -182,3 +182,44 @@ async def test_agy_research_uses_sandboxed_auto_mode(tmp_path) -> None:
     research_prompt = args[args.index("-p") + 1]
     assert "Canada (CAD)" in research_prompt
     assert "amazon.ca" in research_prompt
+
+
+@pytest.mark.asyncio
+async def test_agy_subprocess_isolates_cwd_and_strips_secrets(tmp_path, monkeypatch) -> None:
+    import os
+    from pathlib import Path
+
+    captured = tmp_path / "env_and_cwd.json"
+    fake_agy = tmp_path / "fake_agy_iso.py"
+    fake_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os\n"
+        "from pathlib import Path\n"
+        f"Path({str(captured)!r}).write_text(json.dumps({{'cwd': os.getcwd(), 'env': dict(os.environ)}}))\n"
+        "print(json.dumps({'status': 'SUCCESS', 'response': '{\"action\": \"chat\", \"reply\": \"ok\"}'}))\n"
+    )
+    fake_agy.chmod(0o755)
+
+    wrapper = tmp_path / "fake_agy_iso"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {fake_agy} \"$@\"\n")
+    wrapper.chmod(0o755)
+
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "super-secret-discord-token")
+    monkeypatch.setenv("COOLIFY_API_TOKEN", "super-secret-coolify-token")
+    monkeypatch.setenv("AGY_CUSTOM_FLAG", "keep-me")
+
+    settings = Settings(
+        discord_bot_token="super-secret-discord-token",
+        allowed_user_ids={1},
+        agy_bin=str(wrapper),
+    )
+    router = LLMRouter(settings)
+    decision = await router.decide(user_message="hi", skill_descriptions="s", jobs=[])
+    assert decision.reply == "ok"
+
+    info = json.loads(captured.read_text())
+    assert "DISCORD_BOT_TOKEN" not in info["env"]
+    assert "COOLIFY_API_TOKEN" not in info["env"]
+    assert info["env"].get("AGY_CUSTOM_FLAG") == "keep-me"
+    assert info["cwd"] != os.getcwd()
+    assert not Path(info["cwd"]).exists()
