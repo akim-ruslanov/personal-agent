@@ -12,6 +12,7 @@ from personal_agent.config import Settings
 from personal_agent.controller import (
     HELP_TEXT,
     CreateJobSpec,
+    ThreadAction,
     WorkflowController,
     chunk_text,
     format_status,
@@ -249,8 +250,14 @@ class PersonalAgentBot(discord.Client):
             await self._create_job(message, outcome.create_spec)
             return
 
+        if outcome.thread_action is not None and outcome.thread_action.mode == "unarchive":
+            await self._apply_thread_action(outcome.thread_action)
+
         if outcome.reply:
             await self._reply_chunked(message, outcome.reply)
+
+        if outcome.thread_action is not None and outcome.thread_action.mode in {"archive", "archive_lock"}:
+            await self._apply_thread_action(outcome.thread_action)
 
         if outcome.research_query is not None:
             await self._run_live_research(message, outcome.research_query, user_text=user_text)
@@ -333,6 +340,42 @@ class PersonalAgentBot(discord.Client):
 
         # Trigger baseline scan in background so the channel lock & typing indicator release immediately.
         self.scheduler.trigger_job(job.id)
+
+    async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
+        deleted = self.controller.cleanup_deleted_thread(payload.thread_id)
+        if deleted is not None:
+            logger.info(
+                "Discord thread %s was deleted; removed workflow #%s (%s) and its SQLite data.",
+                payload.thread_id,
+                deleted.id,
+                deleted.name,
+            )
+
+    async def _apply_thread_action(self, action: ThreadAction) -> None:
+        channel: Any = self.get_channel(action.thread_id)
+        if channel is None:
+            try:
+                channel = await self.fetch_channel(action.thread_id)
+            except discord.HTTPException:
+                logger.warning("Could not fetch thread %s for action %s", action.thread_id, action.mode)
+                return
+
+        if not isinstance(channel, discord.Thread):
+            return
+
+        try:
+            if action.mode == "unarchive":
+                if channel.archived or channel.locked:
+                    await channel.edit(archived=False, locked=False)
+            elif action.mode == "archive":
+                if not channel.archived:
+                    await channel.edit(archived=True)
+            elif action.mode == "archive_lock":
+                if channel.archived and not channel.locked:
+                    await channel.edit(archived=False)
+                await channel.edit(locked=True, archived=True)
+        except discord.HTTPException:
+            logger.warning("Failed to %s thread %s", action.mode, action.thread_id, exc_info=True)
 
     async def _create_workflow_thread(
         self,

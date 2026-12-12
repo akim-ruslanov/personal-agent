@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from personal_agent.db import Database, Job, utc_now
 from personal_agent.llm import ActionName, AgentDecision, LLMStatus
@@ -47,11 +47,18 @@ class CreateJobSpec:
 
 
 @dataclass(frozen=True)
+class ThreadAction:
+    thread_id: int
+    mode: Literal["archive", "archive_lock", "unarchive"]
+
+
+@dataclass(frozen=True)
 class ActionOutcome:
     reply: str
     run_job_id: int | None = None
     create_spec: CreateJobSpec | None = None
     research_query: str | None = None
+    thread_action: ThreadAction | None = None
 
 
 def chunk_text(text: str, limit: int = 1950) -> list[str]:
@@ -222,15 +229,38 @@ class WorkflowController:
 
         if decision.action == "pause_job":
             self.db.update_job(job.id, enabled=False)
-            return ActionOutcome(reply=f"Paused **#{job.id} {job.name}**.{note}")
+            thread_action = (
+                ThreadAction(thread_id=job.thread_id, mode="archive")
+                if job.thread_id is not None
+                else None
+            )
+            return ActionOutcome(
+                reply=f"Paused **#{job.id} {job.name}**.{note}",
+                thread_action=thread_action,
+            )
 
         if decision.action == "resume_job":
             self.db.update_job(job.id, enabled=True)
-            return ActionOutcome(reply=f"Resumed **#{job.id} {job.name}**.{note}")
+            thread_action = (
+                ThreadAction(thread_id=job.thread_id, mode="unarchive")
+                if job.thread_id is not None
+                else None
+            )
+            return ActionOutcome(
+                reply=f"Resumed **#{job.id} {job.name}**.{note}",
+                thread_action=thread_action,
+            )
 
         if decision.action == "delete_job":
             self.db.delete_job(job.id)
-            return ActionOutcome(reply=f"Deleted **#{job.id} {job.name}**.{note}")
+            thread_action = None
+            if job.thread_id is not None:
+                self.db.clear_chat_history(job.thread_id)
+                thread_action = ThreadAction(thread_id=job.thread_id, mode="archive_lock")
+            return ActionOutcome(
+                reply=f"Deleted **#{job.id} {job.name}** (and cleared its tracked data).{note}",
+                thread_action=thread_action,
+            )
 
         if decision.action == "run_now":
             return ActionOutcome(
@@ -306,3 +336,11 @@ class WorkflowController:
                 f"{skill.format_config(updated.config)}{note}"
             )
         )
+
+    def cleanup_deleted_thread(self, thread_id: int) -> Job | None:
+        """Remove any workflow job and chat history bound to a deleted Discord thread."""
+        job = self.db.get_job_by_thread(thread_id)
+        if job is not None:
+            self.db.delete_job(job.id)
+        self.db.clear_chat_history(thread_id)
+        return job

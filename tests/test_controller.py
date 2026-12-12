@@ -1,12 +1,13 @@
 """Tests for WorkflowController, unified bang-command parsing, formatting, and chunking."""
 
 from personal_agent.controller import (
+    ThreadAction,
     WorkflowController,
     chunk_text,
     format_status,
     parse_bang_command,
 )
-from personal_agent.db import Database
+from personal_agent.db import Database, SeenItemInput
 from personal_agent.llm import AgentDecision, LLMStatus
 from personal_agent.skills import create_default_registry
 
@@ -80,10 +81,12 @@ def test_controller_unified_workflow_actions_and_formatting() -> None:
         # Pause, Resume, Run Now, Status, Delete via same path
         pause_out = controller.handle_decision(AgentDecision(action="pause_job"), thread_job=updated)
         assert "Paused" in pause_out.reply
+        assert pause_out.thread_action == ThreadAction(thread_id=200, mode="archive")
         assert db.get_job(job.id).enabled is False  # type: ignore[union-attr]
 
         resume_out = controller.handle_decision(AgentDecision(action="resume_job"), thread_job=updated)
         assert "Resumed" in resume_out.reply
+        assert resume_out.thread_action == ThreadAction(thread_id=200, mode="unarchive")
         assert db.get_job(job.id).enabled is True  # type: ignore[union-attr]
 
         run_out = controller.handle_decision(AgentDecision(action="run_now"), thread_job=updated)
@@ -94,9 +97,38 @@ def test_controller_unified_workflow_actions_and_formatting() -> None:
         assert "flash" in status_text
         assert "**1** active" in status_text
 
+        db.upsert_seen_items(
+            job_id=job.id,
+            items=[SeenItemInput(item_key="cl:1", title="Test", url="https://vancouver.craigslist.org/1.html", price=2000.0)],
+        )
+        db.append_chat_turn(200, "hi", "hello")
+
         del_out = controller.handle_decision(AgentDecision(action="delete_job"), thread_job=updated)
         assert "Deleted" in del_out.reply
+        assert del_out.thread_action == ThreadAction(thread_id=200, mode="archive_lock")
         assert db.get_job(job.id) is None
+        assert db.get_seen_items(job.id) == {}
+        assert db.get_chat_history(200) == []
+
+        # Manual Discord thread deletion cleans up job, seen_items, and chat_messages
+        job2 = db.create_job(
+            name="Manual Thread Delete Test",
+            skill="craigslist",
+            config={"subdomain": "vancouver", "category": "apa"},
+            interval_minutes=30,
+            channel_id=100,
+            thread_id=300,
+        )
+        db.upsert_seen_items(
+            job_id=job2.id,
+            items=[SeenItemInput(item_key="cl:2", title="Test 2", url="https://vancouver.craigslist.org/2.html", price=2100.0)],
+        )
+        db.append_chat_turn(300, "hello", "world")
+        removed = controller.cleanup_deleted_thread(300)
+        assert removed is not None and removed.id == job2.id
+        assert db.get_job(job2.id) is None
+        assert db.get_seen_items(job2.id) == {}
+        assert db.get_chat_history(300) == []
 
         # One-off research action forwards research_query
         research_out = controller.handle_decision(
