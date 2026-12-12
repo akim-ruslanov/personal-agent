@@ -107,7 +107,20 @@ def parse_bang_command(
     if action == "list_jobs":
         return None, AgentDecision(action="list_jobs")
 
-    target_id = int(arg) if (arg and arg.isdigit()) else thread_job_id
+    if arg is not None:
+        cleaned_arg = arg.lstrip("#")
+        if not cleaned_arg.isdigit() or int(cleaned_arg) <= 0:
+            return None, AgentDecision(
+                action="chat",
+                reply=(
+                    f"Invalid job ID `{arg}`. Use a positive numeric ID like `{cmd} 1` "
+                    "or omit the ID inside a workflow thread."
+                ),
+            )
+        target_id: int | None = int(cleaned_arg)
+    else:
+        target_id = thread_job_id
+
     if target_id is None:
         return None, AgentDecision(
             action="chat",
@@ -214,7 +227,7 @@ class WorkflowController:
         if decision.action == "create_job":
             return self._prepare_create_job(decision, note)
 
-        job_id = decision.job_id or (thread_job.id if thread_job else None)
+        job_id = decision.job_id if decision.job_id is not None else (thread_job.id if thread_job else None)
         if job_id is None:
             return ActionOutcome(
                 reply=(

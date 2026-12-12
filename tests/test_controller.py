@@ -32,6 +32,20 @@ def test_parse_bang_command_maps_to_local_or_decision() -> None:
     assert cmd is None and decision is not None
     assert decision.action == "chat" and "Specify a job ID" in decision.reply
 
+    # `#`-prefixed job IDs target the specified job, not the current thread's job
+    cmd, decision = parse_bang_command("!delete #5", thread_job_id=3)
+    assert cmd is None and decision is not None
+    assert decision.action == "delete_job" and decision.job_id == 5
+
+    # Invalid arguments inside a workflow thread must not fall back to deleting/mutating the thread's job
+    cmd, decision = parse_bang_command("!delete foo", thread_job_id=3)
+    assert cmd is None and decision is not None
+    assert decision.action == "chat" and "Invalid job ID" in decision.reply
+
+    cmd, decision = parse_bang_command("!pause 0", thread_job_id=3)
+    assert cmd is None and decision is not None
+    assert decision.action == "chat" and "Invalid job ID" in decision.reply
+
 
 def test_controller_unified_workflow_actions_and_formatting() -> None:
     db = Database(":memory:")
