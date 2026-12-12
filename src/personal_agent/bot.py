@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 import discord
 
@@ -26,6 +27,8 @@ from personal_agent.skills import Notification, SkillRegistry, SkillRunResult
 logger = logging.getLogger(__name__)
 
 MAX_NOTIFICATIONS_PER_RUN = 15
+MAX_EMBEDS_PER_MESSAGE = 10
+MAX_EMBED_CHARS_PER_MESSAGE = 5800
 
 KIND_COLORS = {
     "new": discord.Color.green(),
@@ -42,15 +45,51 @@ KIND_LABELS = {
 }
 
 
+def _safe_embed_url(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return None
+    parsed = urlparse(cleaned)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        return cleaned
+    return None
+
+
 def build_notification_embed(notification: Notification) -> discord.Embed:
     embed = discord.Embed(
         title=notification.title[:256],
-        url=notification.url,
+        url=_safe_embed_url(notification.url),
         description=notification.description[:4000],
         color=KIND_COLORS.get(notification.kind, discord.Color.blurple()),
     )
     embed.set_author(name=KIND_LABELS.get(notification.kind, "Update"))
     return embed
+
+
+def batch_notification_embeds(
+    notifications: list[Notification],
+    *,
+    max_embeds: int = MAX_EMBEDS_PER_MESSAGE,
+    max_total_chars: int = MAX_EMBED_CHARS_PER_MESSAGE,
+) -> list[list[discord.Embed]]:
+    """Group embeds so each Discord message stays within embed count and 6,000-char limits."""
+    batches: list[list[discord.Embed]] = []
+    current: list[discord.Embed] = []
+    current_chars = 0
+    for item in notifications:
+        embed = build_notification_embed(item)
+        embed_chars = len(embed)
+        if current and (len(current) >= max_embeds or current_chars + embed_chars > max_total_chars):
+            batches.append(current)
+            current = []
+            current_chars = 0
+        current.append(embed)
+        current_chars += embed_chars
+    if current:
+        batches.append(current)
+    return batches
 
 
 class PersonalAgentBot(discord.Client):
@@ -427,9 +466,7 @@ class PersonalAgentBot(discord.Client):
         to_send = result.notifications[:MAX_NOTIFICATIONS_PER_RUN]
         overflow = len(result.notifications) - len(to_send)
 
-        for idx in range(0, len(to_send), 10):
-            chunk = to_send[idx : idx + 10]
-            embeds = [build_notification_embed(item) for item in chunk]
+        for idx, embeds in enumerate(batch_notification_embeds(to_send)):
             content = (
                 f"**{len(result.notifications)} update(s)** for **{job.name}**:"
                 if idx == 0 and not result.baseline
