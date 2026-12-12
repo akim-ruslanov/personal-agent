@@ -20,6 +20,13 @@ class StructuredResearcher(Protocol):
     async def research_json(self, prompt: str) -> dict[str, Any]: ...
 
 
+def _strip_web_prefix(key: str) -> str:
+    cleaned = key.strip()
+    while cleaned.lower().startswith("web:"):
+        cleaned = cleaned[4:].strip()
+    return cleaned
+
+
 def _slugify(text: str) -> str:
     slug = SLUG_RE.sub("-", text.lower()).strip("-")
     return slug[:64] or "item"
@@ -143,7 +150,7 @@ def _build_watch_prompt(cfg: WebWatchConfig, seen: dict[str, SeenItem]) -> str:
     )
     prior_items = [
         {
-            "item_key": item.item_key,
+            "item_key": _strip_web_prefix(item.item_key),
             "title": item.title,
             "price": item.price,
             "source": item.location,
@@ -204,7 +211,7 @@ def _parse_findings(raw_payload: dict[str, Any]) -> tuple[str, list[SeenItemInpu
         if not title or not url:
             continue
         source = str(entry.get("source") or "").strip() or urlparse(url).netloc
-        raw_key = str(entry.get("item_key") or "").strip()
+        raw_key = _strip_web_prefix(str(entry.get("item_key") or ""))
         item_key = f"web:{_slugify(raw_key or f'{source}-{title}')}"
         price = parse_price(entry.get("price"))
         note = str(entry.get("note") or "").strip() or None
