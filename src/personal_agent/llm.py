@@ -331,12 +331,11 @@ class LLMRouter:
                 timeout_seconds=self.settings.agy_timeout_seconds,
             )
             raw = extract_json_object(stdout)
+            return self._parse_decision(raw, provider=self.provider_label)
         except Exception as exc:
             detail = _format_exception(exc)
             logger.error("agy routing call failed: %s", detail, exc_info=True)
             raise LLMError(f"agy CLI failed: {detail}") from exc
-
-        return self._parse_decision(raw, provider=self.provider_label)
 
     async def research(
         self,
@@ -459,13 +458,34 @@ class LLMRouter:
 
         return stdout
 
+    @staticmethod
+    def _coerce_optional_int(raw: Any, *, field_name: str, allow_hash: bool = False) -> int | None:
+        if raw is None:
+            return None
+        if isinstance(raw, bool):
+            raise ValueError(f"Invalid {field_name}: {raw!r}")
+        if isinstance(raw, int):
+            return raw
+        if isinstance(raw, float):
+            return int(raw)
+        if isinstance(raw, str):
+            cleaned = raw.strip()
+            if not cleaned:
+                return None
+            if allow_hash:
+                cleaned = cleaned.lstrip("#").strip()
+            if not cleaned:
+                return None
+            return int(cleaned)
+        raise ValueError(f"Invalid {field_name}: {raw!r}")
+
     def _parse_decision(self, raw: dict[str, Any], *, provider: str) -> AgentDecision:
         raw_action = str(raw.get("action", "chat")).strip()
         action: ActionName = raw_action if raw_action in VALID_ACTIONS else "chat"  # type: ignore[assignment]
 
         reply = str(raw.get("reply") or "").strip() or "Done."
-        interval = raw.get("interval_minutes")
-        job_id = raw.get("job_id")
+        interval = self._coerce_optional_int(raw.get("interval_minutes"), field_name="interval_minutes")
+        job_id = self._coerce_optional_int(raw.get("job_id"), field_name="job_id", allow_hash=True)
         config = raw.get("config")
         skill = raw.get("skill")
         name = raw.get("name")
@@ -477,8 +497,8 @@ class LLMRouter:
             provider=provider,
             skill=str(skill).strip().lower() if skill else None,
             name=str(name).strip() if name else None,
-            interval_minutes=max(5, int(interval)) if interval is not None else None,
+            interval_minutes=max(5, interval) if interval is not None else None,
             config=config if isinstance(config, dict) else None,
-            job_id=int(job_id) if job_id is not None else None,
+            job_id=job_id,
             query=str(query).strip() if query else None,
         )
