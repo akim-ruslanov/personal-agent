@@ -266,14 +266,17 @@ class PersonalAgentBot(discord.Client):
             await message.reply(f"I couldn't reach `agy` CLI right now:\n`{exc}`")
             return None
 
-        if self.settings.agy_history_limit > 0 and decision.action != "research":
-            self.db.append_chat_turn(
-                message.channel.id,
-                user_text=content,
-                model_text=decision.reply,
-                max_messages=self.settings.agy_history_limit * 2,
-            )
         return decision
+
+    def _record_chat_turn(self, channel_id: int, user_text: str | None, model_text: str) -> None:
+        if self.settings.agy_history_limit <= 0 or not user_text or not model_text.strip():
+            return
+        self.db.append_chat_turn(
+            channel_id,
+            user_text=user_text,
+            model_text=model_text.strip(),
+            max_messages=self.settings.agy_history_limit * 2,
+        )
 
     async def _dispatch_decision(
         self,
@@ -286,7 +289,12 @@ class PersonalAgentBot(discord.Client):
         outcome = self.controller.handle_decision(decision, thread_job)
 
         if outcome.create_spec is not None:
-            await self._create_job(message, outcome.create_spec)
+            job = await self._create_job(message, outcome.create_spec)
+            self._record_chat_turn(
+                message.channel.id,
+                user_text,
+                f"Created workflow #{job.id} ({job.name}).",
+            )
             return
 
         if outcome.thread_action is not None and outcome.thread_action.mode == "unarchive":
@@ -301,6 +309,14 @@ class PersonalAgentBot(discord.Client):
         if outcome.research_query is not None:
             await self._run_live_research(message, outcome.research_query, user_text=user_text)
             return
+
+        deleted_current_thread = (
+            decision.action == "delete_job"
+            and outcome.thread_action is not None
+            and outcome.thread_action.thread_id == message.channel.id
+        )
+        if not deleted_current_thread:
+            self._record_chat_turn(message.channel.id, user_text, outcome.reply)
 
         if outcome.run_job_id is not None:
             result = await self.scheduler.run_job(outcome.run_job_id)
@@ -337,7 +353,7 @@ class PersonalAgentBot(discord.Client):
             f"{answer}\n-# via {self.llm.provider_label} • live web research",
         )
 
-    async def _create_job(self, message: discord.Message, spec: CreateJobSpec) -> None:
+    async def _create_job(self, message: discord.Message, spec: CreateJobSpec) -> Job:
         thread: discord.Thread | None = None
         parent_channel_id = message.channel.id
 
@@ -379,6 +395,7 @@ class PersonalAgentBot(discord.Client):
 
         # Trigger baseline scan in background so the channel lock & typing indicator release immediately.
         self.scheduler.trigger_job(job.id)
+        return job
 
     async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent) -> None:
         deleted = self.controller.cleanup_deleted_thread(payload.thread_id)
