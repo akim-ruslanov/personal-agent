@@ -385,12 +385,14 @@ class PersonalAgentBot(discord.Client):
         )
 
         if thread is not None:
-            await thread.send(details)
+            for chunk in chunk_text(details):
+                await thread.send(chunk)
             if isinstance(message.channel, discord.Thread):
                 await message.reply(f"Created new workflow thread: <#{thread.id}>")
         else:
-            await message.reply(
-                details + "\n-# Tip: run this in a server text channel to get a dedicated thread per workflow."
+            await self._reply_chunked(
+                message,
+                details + "\n-# Tip: run this in a server text channel to get a dedicated thread per workflow.",
             )
 
         # Trigger baseline scan in background so the channel lock & typing indicator release immediately.
