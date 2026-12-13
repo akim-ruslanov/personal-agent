@@ -9,6 +9,7 @@ from personal_agent.skills.craigslist import (
     CraigslistSkill,
     build_search_url,
     parse_craigslist_html,
+    parse_price,
 )
 
 STATIC_HTML_RUN_1 = """
@@ -226,3 +227,15 @@ def test_parse_json_ld_preserves_multiple_urlless_listings() -> None:
     assert len(listings) == 3
     assert len({item.item_key for item in listings}) == 3
     assert [item.title for item in listings] == ["Trek Domane", "Giant Defy", "Cannondale Synapse"]
+
+
+def test_parse_price_handles_international_currencies_booleans_and_prose() -> None:
+    assert parse_price("€199") == 199.0
+    assert parse_price("£150.50") == 150.5
+    assert parse_price("249.99 CAD") == 249.99
+    assert parse_price("CAD 1,299") == 1299.0
+    assert parse_price("CA$329.00") == 329.0
+    assert parse_price("-50") == -50.0
+    assert parse_price(True) is None
+    assert parse_price(False) is None
+    assert parse_price("Trek 2024 Road Bike") is None
