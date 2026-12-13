@@ -121,6 +121,7 @@ class JobScheduler:
                 return None
 
             prev_failures = job.consecutive_failures
+            was_enabled = job.enabled
             skill = self.registry.get(job.skill)
             if skill is None:
                 await self._record_failure(job, RuntimeError(f"Unknown skill: {job.skill}"))
@@ -133,10 +134,19 @@ class JobScheduler:
                 error=None,
                 mark_initialized=True,
             )
-            final_job = updated or job
-            if prev_failures > 0 and self.on_recovery is not None:
-                await self.on_recovery(final_job, prev_failures)
-            await self.on_result(final_job, result)
+            if updated is None:
+                logger.info("Job #%s was deleted while running; skipping notifications.", job.id)
+                return None
+            if was_enabled and not updated.enabled:
+                logger.info("Job #%s was paused while running; skipping notifications.", job.id)
+                return result
+
+            try:
+                if prev_failures > 0 and self.on_recovery is not None:
+                    await self.on_recovery(updated, prev_failures)
+                await self.on_result(updated, result)
+            except Exception:
+                logger.exception("Failed to deliver notifications for job #%s.", updated.id)
             return result
         except asyncio.CancelledError:
             raise
@@ -168,7 +178,10 @@ class JobScheduler:
         # Alert only on state transitions: first failure or auto-pause threshold.
         should_notify = new_failures == 1 or auto_paused
         if should_notify and self.on_error is not None:
-            await self.on_error(final_job, exc, auto_paused)
+            try:
+                await self.on_error(final_job, exc, auto_paused)
+            except Exception:
+                logger.exception("Failed to deliver error notification for job #%s.", final_job.id)
         else:
             logger.info(
                 "Suppressing repeat error alert for job #%s (failure %s/%s; next retry in %.1f min).",
