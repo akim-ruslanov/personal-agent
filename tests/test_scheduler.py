@@ -155,8 +155,54 @@ async def test_scheduler_state_change_alerts_autopause_and_recovery() -> None:
 
         # Non-blocking trigger_job schedules background task and deduplicates concurrent triggers
         assert scheduler.trigger_job(job2.id) is True
+        assert scheduler.is_job_running(job2.id) is True
         assert scheduler.trigger_job(job2.id) is False
         await scheduler.stop()
+        assert scheduler.is_job_running(job2.id) is False
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_manual_check_always_notifies_on_repeat_failures() -> None:
+    db = Database(":memory:")
+    try:
+        skill = _DummySkill()
+        skill.should_fail = True
+        registry = SkillRegistry()
+        registry.register(skill)
+        errors: list[int] = []
+
+        async def on_result(job: Job, result: SkillRunResult) -> None:
+            return
+
+        async def on_error(job: Job, exc: Exception, auto_paused: bool) -> None:
+            errors.append(job.consecutive_failures)
+
+        job = db.create_job(
+            name="Manual Check Error",
+            skill="dummy",
+            config={},
+            interval_minutes=15,
+            channel_id=10,
+            thread_id=22,
+        )
+        scheduler = JobScheduler(
+            db=db,
+            registry=registry,
+            on_result=on_result,
+            on_error=on_error,
+            max_consecutive_failures=5,
+        )
+
+        # Scheduled failure 1 notifies; scheduled failure 2 is suppressed
+        await scheduler.run_job(job.id)
+        await scheduler.run_job(job.id)
+        assert errors == [1]
+
+        # Manual check (force_notify_error=True) still notifies on failure 3
+        await scheduler.run_job(job.id, force_notify_error=True)
+        assert errors == [1, 3]
     finally:
         db.close()
 

@@ -107,14 +107,27 @@ class JobScheduler:
             except asyncio.TimeoutError:
                 continue
 
-    async def run_job(self, job_id: int) -> SkillRunResult | None:
+    def is_job_running(self, job_id: int) -> bool:
+        return job_id in self._running_jobs
+
+    async def run_job(
+        self,
+        job_id: int,
+        *,
+        force_notify_error: bool = False,
+    ) -> SkillRunResult | None:
         if job_id in self._running_jobs:
             logger.info("Job %s is already running; skipping duplicate trigger.", job_id)
             return None
         self._running_jobs.add(job_id)
-        return await self._run_reserved_job(job_id)
+        return await self._run_reserved_job(job_id, force_notify_error=force_notify_error)
 
-    async def _run_reserved_job(self, job_id: int) -> SkillRunResult | None:
+    async def _run_reserved_job(
+        self,
+        job_id: int,
+        *,
+        force_notify_error: bool = False,
+    ) -> SkillRunResult | None:
         try:
             job = self.db.get_job(job_id)
             if job is None:
@@ -124,7 +137,11 @@ class JobScheduler:
             was_enabled = job.enabled
             skill = self.registry.get(job.skill)
             if skill is None:
-                await self._record_failure(job, RuntimeError(f"Unknown skill: {job.skill}"))
+                await self._record_failure(
+                    job,
+                    RuntimeError(f"Unknown skill: {job.skill}"),
+                    force_notify_error=force_notify_error,
+                )
                 return None
 
             logger.info("Running job #%s (%s) via skill '%s'.", job.id, job.name, job.skill)
@@ -154,12 +171,18 @@ class JobScheduler:
             logger.exception("Job #%s failed.", job_id)
             current = self.db.get_job(job_id)
             if current is not None:
-                await self._record_failure(current, exc)
+                await self._record_failure(current, exc, force_notify_error=force_notify_error)
             return None
         finally:
             self._running_jobs.discard(job_id)
 
-    async def _record_failure(self, job: Job, exc: Exception) -> None:
+    async def _record_failure(
+        self,
+        job: Job,
+        exc: Exception,
+        *,
+        force_notify_error: bool = False,
+    ) -> None:
         new_failures = job.consecutive_failures + 1
         auto_paused = new_failures >= self.max_consecutive_failures
         now = utc_now()
@@ -175,8 +198,8 @@ class JobScheduler:
         )
         final_job = updated or job
 
-        # Alert only on state transitions: first failure or auto-pause threshold.
-        should_notify = new_failures == 1 or auto_paused
+        # Alert on state transitions (first failure / auto-pause) or explicit manual checks.
+        should_notify = force_notify_error or new_failures == 1 or auto_paused
         if should_notify and self.on_error is not None:
             try:
                 await self.on_error(final_job, exc, auto_paused)
