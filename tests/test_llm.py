@@ -281,3 +281,44 @@ async def test_decide_wraps_malformed_decision_fields_in_llm_error_and_parses_ha
     )
     with pytest.raises(LLMError, match="ValueError"):
         await router.decide(user_message="pause it", skill_descriptions="s", jobs=[])
+
+
+@pytest.mark.asyncio
+async def test_agy_subprocess_is_killed_on_task_cancellation(tmp_path) -> None:
+    import asyncio
+    import os
+
+    pid_file = tmp_path / "child.pid"
+    fake_agy = tmp_path / "slow_agy.py"
+    fake_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os, time\n"
+        "from pathlib import Path\n"
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(30)\n"
+    )
+    fake_agy.chmod(0o755)
+
+    wrapper = tmp_path / "slow_agy"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {fake_agy} \"$@\"\n")
+    wrapper.chmod(0o755)
+
+    router = LLMRouter(
+        Settings(discord_bot_token="test", allowed_user_ids={1}, agy_bin=str(wrapper))
+    )
+    task = asyncio.create_task(
+        router.decide(user_message="hi", skill_descriptions="s", jobs=[])
+    )
+    for _ in range(100):
+        if pid_file.exists():
+            break
+        await asyncio.sleep(0.02)
+    assert pid_file.exists()
+    pid = int(pid_file.read_text().strip())
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
