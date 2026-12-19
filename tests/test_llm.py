@@ -50,6 +50,18 @@ def test_extract_response_text_skips_leading_non_json_braces() -> None:
     )
     assert extract_response_text(stdout) == "Best price is $249 CAD."
 
+    denied_stdout = json.dumps(
+        {
+            "status": "SUCCESS",
+            "response": "",
+            "denied_actions": [{"action": "execute_url", "display_name": "McpTool"}],
+        }
+    )
+    with pytest.raises(RuntimeError, match="execute_url"):
+        extract_response_text(denied_stdout)
+    with pytest.raises(RuntimeError, match="execute_url"):
+        extract_json_object(denied_stdout)
+
 
 @pytest.mark.asyncio
 async def test_agy_missing_binary_raises_llm_error() -> None:
@@ -156,12 +168,19 @@ async def test_agy_nonzero_exit_raises_llm_error(tmp_path) -> None:
 @pytest.mark.asyncio
 async def test_agy_research_uses_sandboxed_auto_mode(tmp_path) -> None:
     captured_args = tmp_path / "research_args.json"
+    captured_plugin = tmp_path / "plugin_exists.json"
+    fake_pw = tmp_path / "fake-playwright-mcp"
+    fake_pw.write_text("#!/bin/sh\nexit 0\n")
+    fake_pw.chmod(0o755)
+
     fake_agy = tmp_path / "fake_agy_research.py"
     fake_agy.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, sys\n"
+        "import json, os, sys\n"
         "from pathlib import Path\n"
         f"Path({str(captured_args)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "plugin = Path(os.getcwd()) / '.agents' / 'plugins' / 'browser' / 'mcp_config.json'\n"
+        f"Path({str(captured_plugin)!r}).write_text(json.dumps({{'exists': plugin.is_file()}}))\n"
         "print(json.dumps({'status': 'SUCCESS', 'response': 'Best deal: [Best Buy](https://bestbuy.ca) $249 CAD'}))\n"
     )
     fake_agy.chmod(0o755)
@@ -176,6 +195,8 @@ async def test_agy_research_uses_sandboxed_auto_mode(tmp_path) -> None:
         agy_bin=str(wrapper),
         agy_research_effort="medium",
         agy_research_timeout_seconds=120.0,
+        browser_mcp_enabled=True,
+        browser_mcp_bin=str(fake_pw),
     )
     router = LLMRouter(settings)
     answer = await router.research(query="best deal for AirPods Pro 2 in Canada")
@@ -187,9 +208,53 @@ async def test_agy_research_uses_sandboxed_auto_mode(tmp_path) -> None:
     assert "--disable-slash-commands" in args
     assert "--effort" in args and args[args.index("--effort") + 1] == "medium"
     assert "--print-timeout" in args and args[args.index("--print-timeout") + 1] == "120s"
+    assert "--settings" in args
+    settings_arg = json.loads(args[args.index("--settings") + 1])
+    assert settings_arg == {
+        "permissions": {"allow": ["mcp(browser_playwright/*)", "execute_url(*)"]}
+    }
+    assert json.loads(captured_plugin.read_text()) == {"exists": True}
     research_prompt = args[args.index("-p") + 1]
     assert "Canada (CAD)" in research_prompt
+    assert "Vancouver, BC, Canada (V6B 1A1)" in research_prompt
     assert "amazon.ca" in research_prompt
+    assert "Playwright browser MCP tools" in research_prompt
+
+
+@pytest.mark.asyncio
+async def test_agy_decide_does_not_stage_browser_mcp(tmp_path) -> None:
+    captured = tmp_path / "decide_info.json"
+    fake_pw = tmp_path / "fake-playwright-mcp"
+    fake_pw.write_text("#!/bin/sh\nexit 0\n")
+    fake_pw.chmod(0o755)
+
+    fake_agy = tmp_path / "fake_agy_decide.py"
+    fake_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "plugin = Path(os.getcwd()) / '.agents' / 'plugins' / 'browser' / 'mcp_config.json'\n"
+        f"Path({str(captured)!r}).write_text(json.dumps({{'args': sys.argv[1:], 'plugin': plugin.is_file()}}))\n"
+        "print(json.dumps({'status': 'SUCCESS', 'response': '{\"action\": \"chat\", \"reply\": \"ok\"}'}))\n"
+    )
+    fake_agy.chmod(0o755)
+    wrapper = tmp_path / "fake_agy_decide"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {fake_agy} \"$@\"\n")
+    wrapper.chmod(0o755)
+
+    settings = Settings(
+        discord_bot_token="test",
+        allowed_user_ids={1},
+        agy_bin=str(wrapper),
+        browser_mcp_enabled=True,
+        browser_mcp_bin=str(fake_pw),
+    )
+    router = LLMRouter(settings)
+    decision = await router.decide(user_message="hi", skill_descriptions="s", jobs=[])
+    assert decision.reply == "ok"
+    info = json.loads(captured.read_text())
+    assert info["plugin"] is False
+    assert "--settings" not in info["args"]
 
 
 @pytest.mark.asyncio

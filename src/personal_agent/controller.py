@@ -179,9 +179,22 @@ def format_status(db: Database, llm_status: LLMStatus) -> str:
     lines = [
         "**Personal Agent Status**",
         f"- Antigravity CLI (`agy`): {llm_state}",
-        f"- Workflows: **{len(active_jobs)}** active, **{len(paused_jobs)}** paused, **{len(failing_jobs)}** with errors",
-        f"- Next run: {next_run_text}",
     ]
+    if llm_status.browser is not None:
+        browser = llm_status.browser
+        if not browser.enabled:
+            browser_state = "disabled"
+        elif browser.ready:
+            browser_state = f"ready (`{browser.binary}`, {browser.location}, {browser.currency})"
+        else:
+            browser_state = f"binary not found (`{browser.binary}`; falling back to web search)"
+        lines.append(f"- Browser MCP (Playwright): {browser_state}")
+    lines.extend(
+        [
+            f"- Workflows: **{len(active_jobs)}** active, **{len(paused_jobs)}** paused, **{len(failing_jobs)}** with errors",
+            f"- Next run: {next_run_text}",
+        ]
+    )
     if failing_jobs:
         err_lines = [
             f"  - `#{j.id}` {j.name}: {j.consecutive_failures} failure(s) — `{(j.last_error or '')[:80]}`"

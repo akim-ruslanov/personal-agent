@@ -9,8 +9,15 @@ import os
 import shutil
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, get_args
 
+from personal_agent.browser import (
+    BrowserMCPStatus,
+    format_location_label,
+    get_browser_mcp_status,
+    stage_browser_mcp_plugin,
+)
 from personal_agent.config import Settings
 from personal_agent.db import ChatMessage, Job, SeenItem
 
@@ -39,6 +46,7 @@ class LLMStatus:
     model: str
     ready: bool
     binary: str
+    browser: BrowserMCPStatus | None = None
 
 
 @dataclass(frozen=True)
@@ -80,7 +88,7 @@ _SAFE_ENV_EXACT = frozenset(
         "no_proxy",
     }
 )
-_SAFE_ENV_PREFIXES = ("LC_", "XDG_", "AGY_")
+_SAFE_ENV_PREFIXES = ("LC_", "XDG_", "AGY_", "PLAYWRIGHT_")
 
 
 def _build_agy_env() -> dict[str, str]:
@@ -147,8 +155,21 @@ def extract_response_text(stdout: str) -> str:
             structured = parsed.get("structured_output")
             if isinstance(structured, dict):
                 return json.dumps(structured, indent=2, ensure_ascii=False)
+            _check_denied_actions(parsed)
         pos = idx + 1
     return cleaned
+
+
+def _check_denied_actions(parsed: dict[str, Any]) -> None:
+    denied = parsed.get("denied_actions")
+    if isinstance(denied, list) and denied:
+        names = [
+            str(entry.get("action") or entry.get("display_name") or "unknown")
+            for entry in denied
+            if isinstance(entry, dict)
+        ]
+        detail = ", ".join(names) or "unknown"
+        raise RuntimeError(f"agy denied required action(s): {detail}")
 
 
 def _check_envelope_status(parsed: dict[str, Any]) -> None:
@@ -174,6 +195,7 @@ def _unwrap_envelope(parsed: dict[str, Any]) -> dict[str, Any]:
         if isinstance(inner, str) and inner.strip():
             return extract_json_object(inner)
 
+    _check_denied_actions(parsed)
     return parsed
 
 
@@ -236,6 +258,8 @@ def build_prompt(
     default_interval_minutes: int,
     default_region: str = "Canada",
     default_currency: str = "CAD",
+    default_city: str = "",
+    default_postal_code: str = "",
     history: list[ChatMessage] | None = None,
     thread_items: list[SeenItem] | None = None,
 ) -> str:
@@ -246,6 +270,11 @@ def build_prompt(
         thread_items=thread_items,
     )
     history_block = _format_history_block(history)
+    location_label = format_location_label(
+        region=default_region,
+        city=default_city,
+        postal_code=default_postal_code,
+    )
 
     return f"""You are a concise personal workflow agent controlled via Discord.
 Interpret the user's message and reply with ONLY a single valid JSON object (no prose outside JSON).
@@ -264,11 +293,11 @@ Return schema:
 }}
 
 Routing rules:
-- Default region & currency: {default_region} ({default_currency}). Unless the user explicitly specifies another country or currency, default all searches, web_watch configs, and research queries to {default_region} websites/retailers and {default_currency} pricing.
+- Default shipping location & currency: {location_label} ({default_currency}). Unless the user explicitly specifies another country, city, or currency, default all searches, web_watch configs, and research queries to websites/retailers serving {location_label} with {default_currency} pricing and shipping to {location_label}.
 - Use action "create_job" when the user wants ongoing/recurring tracking, monitoring, or alerts:
   - Prefer skill "craigslist" specifically for Craigslist area searches or craigslist.org URLs.
   - Use skill "web_watch" for ANY other recurring price tracking, multi-site deal hunting (e.g. AirPods across retailers), flight price tracking, product restocks, or general web/news alerts.
-- Use action "research" when the user asks a ONE-OFF question that needs live web information right now (e.g. "find the best deal for AirPods Pro right now", "cheapest flights YVR to Tokyo in October", "compare current prices for X") without asking for ongoing monitoring. Put a clear, self-contained search brief in "query" (explicitly mentioning {default_region} / {default_currency} unless the user requested another region) and a brief status ack in "reply".
+- Use action "research" when the user asks a ONE-OFF question that needs live web information right now (e.g. "find the best deal for AirPods Pro right now", "cheapest flights YVR to Tokyo in October", "compare current prices for X") without asking for ongoing monitoring. Put a clear, self-contained search brief in "query" (explicitly mentioning {location_label} / {default_currency} unless the user requested another region) and a brief status ack in "reply".
 - Use action "chat" when answering from existing context (e.g. summarizing/filtering current_thread_tracked_listings) or asking one concise clarifying question if essential details are missing.
 - If current_thread_job_id is set and the user says things like "pause this", "change max price to 300", "check now", or "delete", set job_id to current_thread_job_id.
 - Keep "name" short (under 70 characters) because it is used as the Discord thread title.
@@ -299,6 +328,7 @@ class LLMRouter:
             model=self.settings.agy_model or "default",
             ready=resolved is not None,
             binary=resolved or self.settings.agy_bin,
+            browser=get_browser_mcp_status(self.settings),
         )
 
     @property
@@ -323,6 +353,8 @@ class LLMRouter:
             default_interval_minutes=self.settings.default_interval_minutes,
             default_region=self.settings.default_region,
             default_currency=self.settings.default_currency,
+            default_city=self.settings.default_city,
+            default_postal_code=self.settings.default_postal_code,
             history=history,
             thread_items=thread_items,
         )
@@ -334,6 +366,7 @@ class LLMRouter:
                 sandbox=False,
                 effort=self.settings.agy_effort,
                 timeout_seconds=self.settings.agy_timeout_seconds,
+                enable_browser=False,
             )
             raw = extract_json_object(stdout)
             return self._parse_decision(raw, provider=self.provider_label)
@@ -350,17 +383,42 @@ class LLMRouter:
     ) -> str:
         """Run one-off live web research in sandboxed auto mode and return markdown text."""
         history_block = _format_history_block(history)
+        location_label = format_location_label(
+            region=self.settings.default_region,
+            city=self.settings.default_city,
+            postal_code=self.settings.default_postal_code,
+        )
+        browser_ready = get_browser_mcp_status(self.settings).ready
+        browser_guidance = (
+            "You have Playwright browser MCP tools (`browser_navigate`, `browser_snapshot`, `browser_evaluate`, `browser_click`, etc.) "
+            f"pre-configured with locale/timezone/geolocation and regional shipping cookies for **{location_label}** ({self.settings.default_currency}).\n"
+            f"- Actually browse retailer/marketplace search and product pages in the browser (especially for AliExpress, "
+            f"Amazon.ca, Best Buy, Costco, Walmart.ca, or any dynamic pricing/shipping site) instead of relying only on search snippets.\n"
+            f"- Keep browsing fast and focused (aim for <= 5 browser calls total so you finish well before timeout): "
+            f"navigate to the retailer search results page, extract candidate items/links cleanly (you may use `browser_evaluate` "
+            f"on heavy pages to pull titles, prices, and direct product URLs), and open 2–3 top product pages to verify live "
+            f"prices in {self.settings.default_currency}, stock status, and shipping eligibility/cost/ETA to **{location_label}**.\n"
+            f"- Only interact with a site's Ship-to dropdown if the page shows a different country/currency than **{location_label}** / {self.settings.default_currency}.\n"
+            "- Exclude items that say they cannot be shipped to the target location.\n"
+            "- Always include direct retailer URLs from the pages you visited — NEVER return Google/Vertex redirect URLs "
+            "(`vertexaisearch.cloud.google.com/...`).\n"
+            "- If a website presents a CAPTCHA or anti-bot verification challenge, do NOT attempt to solve or bypass it — "
+            "state honestly that the site blocked automated browsing.\n"
+            if browser_ready
+            else "Use web search (and fetch pages if helpful) to find accurate, up-to-date prices, deals, or facts.\n"
+        )
         prompt = (
             "You are a helpful personal shopping, travel, and research assistant replying in Discord.\n"
-            f"Default region & currency: **{self.settings.default_region} ({self.settings.default_currency})**. "
+            f"Default region & currency: **{self.settings.default_region} ({self.settings.default_currency})** | "
+            f"Default shipping destination: **{location_label}**. "
             f"Unless the user explicitly asks for another country/currency, prioritize {self.settings.default_region}-based "
             f"websites/retailers (e.g. amazon.ca, bestbuy.ca, costco.ca, walmart.ca, apple.com/ca) and quote prices in "
             f"{self.settings.default_currency} — avoid US-only retailers/prices.\n"
-            "Use web search (and fetch pages if helpful) to find accurate, up-to-date prices, deals, or facts.\n"
+            f"{browser_guidance}"
             "Do NOT modify any local files.\n"
             "Format your answer concisely in Discord-friendly markdown with clickable links `[Title](https://...)`, "
-            "clear prices (with currency), retailer/airline names, and a quick recommendation of the best option.\n"
-            "If live exact prices cannot be verified for a site (e.g. dynamic flight calendars), say so honestly "
+            "clear prices (with currency), shipping details to the target location, retailer/airline names, and a quick recommendation of the best option.\n"
+            "If live exact prices or shipping cannot be verified for a site (e.g. dynamic flight calendars or bot blocks), say so honestly "
             "and share the best verifiable deals/links you found.\n\n"
             f"{history_block}Research request:\n{query}\n"
         )
@@ -371,6 +429,7 @@ class LLMRouter:
                 sandbox=True,
                 effort=self.settings.agy_research_effort,
                 timeout_seconds=self.settings.agy_research_timeout_seconds,
+                enable_browser=True,
             )
             return extract_response_text(stdout)
         except Exception as exc:
@@ -387,6 +446,7 @@ class LLMRouter:
                 sandbox=True,
                 effort=self.settings.agy_research_effort,
                 timeout_seconds=self.settings.agy_research_timeout_seconds,
+                enable_browser=True,
             )
             return extract_json_object(stdout)
         except Exception as exc:
@@ -402,6 +462,7 @@ class LLMRouter:
         sandbox: bool,
         effort: str,
         timeout_seconds: float,
+        enable_browser: bool = False,
     ) -> str:
         timeout_secs = max(5, int(timeout_seconds))
         agy_bin = (
@@ -429,6 +490,15 @@ class LLMRouter:
             cmd.extend(["--effort", effort])
 
         with tempfile.TemporaryDirectory(prefix="personal-agent-agy-") as workdir:
+            if enable_browser:
+                allow_rules = stage_browser_mcp_plugin(Path(workdir), self.settings)
+                if allow_rules:
+                    cmd.extend(
+                        [
+                            "--settings",
+                            json.dumps({"permissions": {"allow": allow_rules}}),
+                        ]
+                    )
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=asyncio.subprocess.DEVNULL,

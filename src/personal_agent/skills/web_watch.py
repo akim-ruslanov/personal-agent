@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 from urllib.parse import urlparse
 
+from personal_agent.browser import format_location_label
 from personal_agent.db import Database, Job, SeenItem, SeenItemInput
 from personal_agent.skills import Notification, SkillRunResult
 from personal_agent.skills.craigslist import format_price, parse_price
@@ -54,6 +55,8 @@ class WebWatchConfig:
     query: str
     target_price: float | None = None
     region: str = "Canada"
+    city: str | None = None
+    postal_code: str | None = None
     currency: str = "CAD"
     sites: tuple[str, ...] = ()
     notify_on: NotifyMode = "both"
@@ -66,6 +69,8 @@ class WebWatchConfig:
         *,
         default_region: str = "Canada",
         default_currency: str = "CAD",
+        default_city: str | None = None,
+        default_postal_code: str | None = None,
     ) -> "WebWatchConfig":
         query = str(raw.get("query") or "").strip()
         if not query:
@@ -76,6 +81,22 @@ class WebWatchConfig:
             raise ValueError("target_price cannot be negative.")
 
         region = str(raw.get("region") or default_region).strip() or default_region
+        raw_city = raw.get("city")
+        city = (
+            str(raw_city).strip() or None
+            if raw_city is not None
+            else (default_city.strip() if default_city and default_city.strip() else None)
+        )
+        raw_postal = raw.get("postal_code")
+        postal_code = (
+            str(raw_postal).strip() or None
+            if raw_postal is not None
+            else (
+                default_postal_code.strip()
+                if default_postal_code and default_postal_code.strip()
+                else None
+            )
+        )
 
         currency = str(raw.get("currency") or default_currency).strip().upper()
         if not re.fullmatch(r"[A-Z]{3}", currency):
@@ -97,6 +118,8 @@ class WebWatchConfig:
             query=query,
             target_price=target_price,
             region=region,
+            city=city,
+            postal_code=postal_code,
             currency=currency,
             sites=tuple(sites[:10]),
             notify_on=notify_on,
@@ -111,14 +134,25 @@ class WebWatchConfig:
             "notify_on": self.notify_on,
             "price_drop_only": self.price_drop_only,
         }
+        if self.city is not None:
+            out["city"] = self.city
+        if self.postal_code is not None:
+            out["postal_code"] = self.postal_code
         if self.target_price is not None:
             out["target_price"] = self.target_price
         if self.sites:
             out["sites"] = list(self.sites)
         return out
 
+    def location_label(self) -> str:
+        return format_location_label(
+            region=self.region,
+            city=self.city,
+            postal_code=self.postal_code,
+        )
+
     def format_summary(self) -> str:
-        parts = [f"Watch: `{self.query}`", f"Region: `{self.region}`"]
+        parts = [f"Watch: `{self.query}`", f"Region: `{self.location_label()}`"]
         if self.target_price is not None:
             parts.append(f"Target: <= {_format_money(self.target_price, self.currency)}")
         else:
@@ -165,12 +199,17 @@ def _build_watch_prompt(cfg: WebWatchConfig, seen: dict[str, SeenItem]) -> str:
         else ""
     )
 
+    location_label = cfg.location_label()
+
     return (
-        "You are running a scheduled web deal & price watcher. Use web search (and fetch pages if needed) "
-        "to find current, verifiable listings/prices matching the criteria below. Do NOT modify any local files.\n\n"
+        "You are running a scheduled web deal & price watcher. Use Playwright browser MCP tools "
+        "(`browser_navigate`, `browser_snapshot`, `browser_click`, etc.) when available — plus web search — "
+        "to browse real retailer pages and find current, verifiable listings/prices matching the criteria below. "
+        "Do NOT modify any local files.\n\n"
         f"Criteria:\n"
         f"- Query: {cfg.query}\n"
-        f"- Region / country: {cfg.region} (prioritize retailers/websites serving {cfg.region}, e.g. local domains like .ca when region is Canada; avoid US-only sites unless requested)\n"
+        f"- Shipping destination / region: {location_label} (prioritize retailers/websites serving {cfg.region}, "
+        f"e.g. local domains like .ca when region is Canada; avoid US-only sites unless requested; verify that physical items actually ship to {location_label})\n"
         f"- Preferred currency: {cfg.currency}\n"
         f"{target_line}"
         f"{sites_line}\n"
@@ -182,17 +221,22 @@ def _build_watch_prompt(cfg: WebWatchConfig, seen: dict[str, SeenItem]) -> str:
         "    {\n"
         '      "item_key": "stable-lowercase-slug (e.g. bestbuy-airpods-pro-2 or aircanada-yvr-nrt-oct)",\n'
         '      "title": "Concise listing/deal title",\n'
-        '      "url": "https://... (direct source URL, required)",\n'
+        '      "url": "https://... (direct retailer/source URL, required)",\n'
         '      "price": 249.99,\n'
         '      "source": "Retailer, airline, or website name",\n'
-        '      "note": "Short context (e.g. in stock, dates, discount, or caveats)"\n'
+        '      "note": "Short context (e.g. shipping to Vancouver/Canada, free shipping/Choice, in stock, dates, or caveats)"\n'
         "    }\n"
         "  ]\n"
         "}\n\n"
         "Rules:\n"
         "- Include up to 10 best/most relevant verified options sorted from best value / lowest price first.\n"
+        f"- The browser is pre-seeded with locale/shipping cookies for {location_label} ({cfg.currency}); keep browsing fast "
+        f"(<= 5 browser calls total: open the search page, use `browser_evaluate` if helpful on heavy pages, and verify 2–3 top "
+        f"product pages for live price & shipping to {location_label}) and exclude items that cannot ship there.\n"
         "- Use numeric `price` (in the requested currency when possible) or null if no clear price is listed.\n"
-        "- Only include real URLs you actually found in search/fetched results — never fabricate links or prices.\n"
+        "- Only include direct retailer/source URLs you actually verified — NEVER fabricate links/prices and NEVER "
+        "return Google/Vertex redirect URLs (`vertexaisearch.cloud.google.com/...`) when you can visit the page.\n"
+        "- If a site shows a CAPTCHA or anti-bot verification challenge, do NOT attempt to bypass it — note it in `summary`.\n"
     )
 
 
@@ -238,6 +282,8 @@ Recommended interval_minutes: 180 to 720 (3-12 hours) for retail/flight price tr
 Config JSON fields:
 - "query": Required clear description of what to watch (e.g. "Apple AirPods Pro 2 USB-C lowest price", "Round-trip flights from YVR to Tokyo in October").
 - "region": Optional country/region (default "Canada"; e.g. "Canada", "US").
+- "city": Optional shipping city/province (e.g. "Vancouver, BC").
+- "postal_code": Optional shipping postal/ZIP code (e.g. "V6B 1A1").
 - "target_price": Optional maximum/target price threshold number (or null). When set, alerts only fire for deals at or below target_price.
 - "currency": Optional 3-letter currency code (default "CAD", e.g. "CAD", "USD", "EUR").
 - "sites": Optional array of preferred retailer/site names (e.g. ["Amazon.ca", "Best Buy Canada", "Costco.ca"]).
@@ -251,16 +297,22 @@ Config JSON fields:
         *,
         default_region: str = "Canada",
         default_currency: str = "CAD",
+        default_city: str | None = None,
+        default_postal_code: str | None = None,
     ) -> None:
         self._researcher = researcher
         self._default_region = default_region
         self._default_currency = default_currency
+        self._default_city = default_city
+        self._default_postal_code = default_postal_code
 
     def validate_config(self, config: dict[str, Any]) -> dict[str, Any]:
         return WebWatchConfig.from_dict(
             config,
             default_region=self._default_region,
             default_currency=self._default_currency,
+            default_city=self._default_city,
+            default_postal_code=self._default_postal_code,
         ).to_dict()
 
     def format_config(self, config: dict[str, Any]) -> str:
@@ -268,6 +320,8 @@ Config JSON fields:
             config,
             default_region=self._default_region,
             default_currency=self._default_currency,
+            default_city=self._default_city,
+            default_postal_code=self._default_postal_code,
         ).format_summary()
 
     async def run(self, job: Job, db: Database) -> SkillRunResult:
@@ -275,6 +329,8 @@ Config JSON fields:
             job.config,
             default_region=self._default_region,
             default_currency=self._default_currency,
+            default_city=self._default_city,
+            default_postal_code=self._default_postal_code,
         )
         seen = db.get_seen_items(job.id) if job.initialized else {}
 

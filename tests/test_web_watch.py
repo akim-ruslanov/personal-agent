@@ -28,17 +28,21 @@ def test_web_watch_config_validation_and_formatting() -> None:
             "query": "Apple AirPods Pro 2 USB-C",
             "target_price": "$250",
             "currency": "cad",
+            "city": "Vancouver, BC",
+            "postal_code": "V6B 1A1",
             "sites": ["Best Buy", "Amazon", "Costco"],
             "price_drop_only": True,
         }
     )
     assert cfg.region == "Canada"
+    assert cfg.city == "Vancouver, BC"
+    assert cfg.postal_code == "V6B 1A1"
     assert cfg.target_price == 250.0
     assert cfg.currency == "CAD"
     assert cfg.sites == ("Best Buy", "Amazon", "Costco")
     summary = cfg.format_summary()
     assert "Apple AirPods Pro 2 USB-C" in summary
-    assert "Canada" in summary
+    assert "Vancouver, BC, Canada (V6B 1A1)" in summary
     assert "$250 CAD" in summary
     assert "(drops only)" in summary
 

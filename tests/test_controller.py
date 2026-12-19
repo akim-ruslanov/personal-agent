@@ -106,8 +106,26 @@ def test_controller_unified_workflow_actions_and_formatting() -> None:
         run_out = controller.handle_decision(AgentDecision(action="run_now"), thread_job=updated)
         assert run_out.run_job_id == job.id
 
-        status_text = format_status(db, LLMStatus(model="flash", ready=True, binary="/usr/local/bin/agy"))
+        from personal_agent.browser import BrowserMCPStatus
+
+        status_text = format_status(
+            db,
+            LLMStatus(
+                model="flash",
+                ready=True,
+                binary="/usr/local/bin/agy",
+                browser=BrowserMCPStatus(
+                    enabled=True,
+                    ready=True,
+                    binary="/usr/local/bin/playwright-mcp",
+                    location="Vancouver, BC, Canada (V6B 1A1)",
+                    currency="CAD",
+                ),
+            ),
+        )
         assert "Antigravity CLI" in status_text
+        assert "Browser MCP (Playwright): ready" in status_text
+        assert "Vancouver, BC, Canada (V6B 1A1)" in status_text
         assert "flash" in status_text
         assert "**1** active" in status_text
 

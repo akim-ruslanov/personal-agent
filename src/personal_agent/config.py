@@ -13,6 +13,22 @@ def _env_str(name: str, default: str) -> str:
     return os.getenv(name, "").strip() or default
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def _env_optional_path(name: str) -> Path | None:
+    raw = os.getenv(name, "").strip()
+    return Path(raw) if raw else None
+
+
 def _parse_int_set(raw: str | None) -> set[int]:
     if not raw:
         return set()
@@ -40,6 +56,15 @@ class Settings:
 
     default_region: str = "Canada"
     default_currency: str = "CAD"
+    default_city: str = "Vancouver, BC"
+    default_postal_code: str = "V6B 1A1"
+    default_locale: str = "en-CA"
+    default_timezone: str = "America/Vancouver"
+    default_geolocation: str = "49.2827,-123.1207"
+
+    browser_mcp_enabled: bool = True
+    browser_mcp_bin: str = "playwright-mcp"
+    browser_storage_state: Path | None = None
 
     database_path: Path = Path("data/agent.db")
     scheduler_poll_seconds: float = 15.0
@@ -70,6 +95,14 @@ class Settings:
             agy_history_limit=max(0, int(_env_str("AGY_HISTORY_LIMIT", "12"))),
             default_region=_env_str("DEFAULT_REGION", "Canada"),
             default_currency=_env_str("DEFAULT_CURRENCY", "CAD").upper(),
+            default_city=_env_str("DEFAULT_CITY", "Vancouver, BC"),
+            default_postal_code=_env_str("DEFAULT_POSTAL_CODE", "V6B 1A1"),
+            default_locale=_env_str("DEFAULT_LOCALE", "en-CA"),
+            default_timezone=_env_str("DEFAULT_TIMEZONE", "America/Vancouver"),
+            default_geolocation=_env_str("DEFAULT_GEOLOCATION", "49.2827,-123.1207"),
+            browser_mcp_enabled=_env_bool("BROWSER_MCP_ENABLED", True),
+            browser_mcp_bin=_env_str("BROWSER_MCP_BIN", "playwright-mcp"),
+            browser_storage_state=_env_optional_path("BROWSER_STORAGE_STATE"),
             database_path=Path(_env_str("DATABASE_PATH", "data/agent.db")),
             scheduler_poll_seconds=float(_env_str("SCHEDULER_POLL_SECONDS", "15")),
             default_interval_minutes=max(5, int(_env_str("DEFAULT_INTERVAL_MINUTES", "30"))),

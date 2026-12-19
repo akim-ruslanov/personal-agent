@@ -6,8 +6,8 @@ A minimal, single-process personal workflow agent you talk to over **Discord**.
 - **LLM:** Local **Antigravity CLI (`agy`)** in headless JSON mode (`--mode plan --disable-slash-commands`) using your **Google AI Pro** subscription, with persistent multi-turn chat history per Discord channel/thread stored in SQLite.
 - **SQLite + in-process async scheduler:** Batched WAL-mode SQLite writes, jittered exponential backoff on fetch errors, state-change-only error alerts, and auto-pause after 5 consecutive failures.
 - **Modular skills (`src/personal_agent/skills/`):**
-  - **General AI Web Watcher (`web_watch`)** — powered by `agy --mode auto --sandbox`, tracks deals across multiple retailers (e.g. AirPods), flight prices, restocks, or any web-searchable criteria with target-price & price-drop alerts.
-  - **One-Off Live Research (`research`)** — ask for current best deals or flight prices without creating a recurring tracker.
+  - **General AI Web Watcher (`web_watch`)** — powered by `agy --mode auto --sandbox` with a workspace-scoped **Playwright Browser MCP** (`@playwright/mcp`), tracks live deals across retailers (AliExpress, Amazon.ca, Best Buy, Costco, etc.), flight prices, restocks, or any web-searchable criteria with target-price & price-drop alerts.
+  - **One-Off Live Research (`research`)** — browses live websites with Playwright MCP pre-configured for your region/shipping city (default: **Vancouver, BC, Canada / CAD**) to verify real prices, direct product URLs, and shipping eligibility.
   - **Craigslist Watcher (`craigslist`)** — fast, zero-LLM HTTP + BeautifulSoup watcher for Craigslist areas/URLs.
 
 ## Setup
@@ -17,8 +17,15 @@ A minimal, single-process personal workflow agent you talk to over **Discord**.
 uv sync --extra dev
 ```
 
-### 2. Sign in to Antigravity CLI (`agy`)
+### 2. Sign in to Antigravity CLI (`agy`) & install Playwright MCP (for live browsing)
 Make sure `agy` is installed and signed into your Google AI Pro account (`agy --help` / `agy usage`).
+
+For live website browsing (verifying real prices & Canada/Vancouver shipping on dynamic stores like AliExpress, Amazon.ca, Best Buy, etc.), install `@playwright/mcp` and Chromium (Node >= 20; already bundled in the Docker image):
+```bash
+npm install -g @playwright/mcp
+npx --prefix "$(npm root -g)/@playwright/mcp" playwright install chromium
+```
+*(If `playwright-mcp` is not on `PATH` or `BROWSER_MCP_ENABLED=false`, research gracefully falls back to `search_web`.)*
 
 ### 3. Create a Discord Bot
 1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) and create a **New Application**.
@@ -45,7 +52,7 @@ uv run python -m personal_agent
 ```
 
 ### 6. Deploy with Coolify (Docker)
-This repo includes a minimal Python [Dockerfile](Dockerfile) (`python:3.12-slim` + `uv`).
+This repo includes a [Dockerfile](Dockerfile) (`python:3.12-slim` + `uv` + Node 22 + `@playwright/mcp` + headless Chromium).
 
 1. **Create Resource in Coolify:** New Resource → Application → Git Repository (`personal-agent`, branch `main`).
 2. **Build Pack:** `Dockerfile`.

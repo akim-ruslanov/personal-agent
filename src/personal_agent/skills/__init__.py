@@ -60,6 +60,8 @@ def create_default_registry(
     *,
     default_region: str = "Canada",
     default_currency: str = "CAD",
+    default_city: str | None = None,
+    default_postal_code: str | None = None,
 ) -> SkillRegistry:
     from personal_agent.skills.craigslist import CraigslistSkill
     from personal_agent.skills.web_watch import WebWatchSkill
@@ -72,6 +74,8 @@ def create_default_registry(
                 researcher,
                 default_region=default_region,
                 default_currency=default_currency,
+                default_city=default_city,
+                default_postal_code=default_postal_code,
             )
         )
     return registry

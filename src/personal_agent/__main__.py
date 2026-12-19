@@ -32,6 +32,8 @@ def main() -> None:
         researcher=llm,
         default_region=settings.default_region,
         default_currency=settings.default_currency,
+        default_city=settings.default_city,
+        default_postal_code=settings.default_postal_code,
     )
 
     bot = PersonalAgentBot(
