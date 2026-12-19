@@ -49,9 +49,9 @@ class Settings:
     agy_bin: str = "agy"
     agy_model: str | None = None
     agy_effort: str = "low"
-    agy_research_effort: str = "medium"
+    agy_research_effort: str = "low"
     agy_timeout_seconds: float = 60.0
-    agy_research_timeout_seconds: float = 180.0
+    agy_research_timeout_seconds: float = 300.0
     agy_history_limit: int = 12
 
     default_region: str = "Canada"
@@ -80,7 +80,7 @@ class Settings:
         allowed_channels = _parse_int_set(os.getenv("ALLOWED_CHANNEL_IDS"))
         agy_model = os.getenv("AGY_MODEL", "").strip() or None
         agy_effort = os.getenv("AGY_EFFORT", "low").strip().lower()
-        agy_research_effort = os.getenv("AGY_RESEARCH_EFFORT", "medium").strip().lower()
+        agy_research_effort = os.getenv("AGY_RESEARCH_EFFORT", "low").strip().lower()
 
         return cls(
             discord_bot_token=token,
@@ -91,7 +91,7 @@ class Settings:
             agy_effort=agy_effort,
             agy_research_effort=agy_research_effort,
             agy_timeout_seconds=float(_env_str("AGY_TIMEOUT_SECONDS", "60")),
-            agy_research_timeout_seconds=float(_env_str("AGY_RESEARCH_TIMEOUT_SECONDS", "180")),
+            agy_research_timeout_seconds=float(_env_str("AGY_RESEARCH_TIMEOUT_SECONDS", "300")),
             agy_history_limit=max(0, int(_env_str("AGY_HISTORY_LIMIT", "12"))),
             default_region=_env_str("DEFAULT_REGION", "Canada"),
             default_currency=_env_str("DEFAULT_CURRENCY", "CAD").upper(),

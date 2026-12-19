@@ -164,6 +164,21 @@ async def test_agy_nonzero_exit_raises_llm_error(tmp_path) -> None:
     with pytest.raises(LLMError, match="quota exceeded"):
         await router.decide(user_message="hello", skill_descriptions="s", jobs=[])
 
+    # Non-zero exit with stdout JSON error skips benign stderr warnings
+    warn_agy = tmp_path / "warn_agy"
+    warn_agy.write_text(
+        "#!/bin/sh\n"
+        "echo 'warning: --mode auto is not available' >&2\n"
+        "echo '{\"status\":\"ERROR\",\"error\":\"print timeout after 5m0s\"}'\n"
+        "exit 3\n"
+    )
+    warn_agy.chmod(0o755)
+    router2 = LLMRouter(
+        Settings(discord_bot_token="test", allowed_user_ids={1}, agy_bin=str(warn_agy))
+    )
+    with pytest.raises(LLMError, match="print timeout after 5m0s"):
+        await router2.decide(user_message="hello", skill_descriptions="s", jobs=[])
+
 
 @pytest.mark.asyncio
 async def test_agy_research_uses_sandboxed_auto_mode(tmp_path) -> None:

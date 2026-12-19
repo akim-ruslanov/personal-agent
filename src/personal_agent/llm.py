@@ -105,6 +105,37 @@ def _format_exception(exc: Exception) -> str:
     return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
 
 
+def _extract_cli_error(stdout: str, stderr: str) -> str:
+    """Extract the most informative error detail when `agy` exits non-zero."""
+    if stdout:
+        decoder = json.JSONDecoder()
+        pos = 0
+        while True:
+            idx = stdout.find("{", pos)
+            if idx == -1:
+                break
+            try:
+                parsed, _ = decoder.raw_decode(stdout, idx)
+            except json.JSONDecodeError:
+                pos = idx + 1
+                continue
+            if isinstance(parsed, dict):
+                err = str(parsed.get("error") or parsed.get("message") or "").strip()
+                if err:
+                    return err
+            pos = idx + 1
+    if stderr:
+        non_warning = [
+            line.strip()
+            for line in stderr.splitlines()
+            if line.strip() and not line.strip().lower().startswith("warning:")
+        ]
+        if non_warning:
+            return " | ".join(non_warning)
+        return stderr
+    return stdout
+
+
 def extract_json_object(text: str) -> dict[str, Any]:
     """Extract the decision/payload JSON object from `agy --output-format json` or raw model text."""
     cleaned = text.strip()
@@ -390,14 +421,14 @@ class LLMRouter:
         )
         browser_ready = get_browser_mcp_status(self.settings).ready
         browser_guidance = (
-            "You have Playwright browser MCP tools (`browser_navigate`, `browser_snapshot`, `browser_evaluate`, `browser_click`, etc.) "
+            "You have Playwright browser MCP tools (`browser_navigate`, `browser_evaluate`, `browser_snapshot`, `browser_click`, etc.) "
             f"pre-configured with locale/timezone/geolocation and regional shipping cookies for **{location_label}** ({self.settings.default_currency}).\n"
             f"- Actually browse retailer/marketplace search and product pages in the browser (especially for AliExpress, "
             f"Amazon.ca, Best Buy, Costco, Walmart.ca, or any dynamic pricing/shipping site) instead of relying only on search snippets.\n"
-            f"- Keep browsing fast and focused (aim for <= 5 browser calls total so you finish well before timeout): "
-            f"navigate to the retailer search results page, extract candidate items/links cleanly (you may use `browser_evaluate` "
-            f"on heavy pages to pull titles, prices, and direct product URLs), and open 2–3 top product pages to verify live "
-            f"prices in {self.settings.default_currency}, stock status, and shipping eligibility/cost/ETA to **{location_label}**.\n"
+            f"- Keep browsing fast and focused (aim for <= 5 browser calls total so you finish quickly): "
+            f"after `browser_navigate`, prefer a single `browser_evaluate` call to extract structured titles, prices, direct product URLs, "
+            f"and shipping/delivery text from the DOM instead of reading long snapshot files chunk by chunk. Open 2–3 top product pages "
+            f"to verify live prices in {self.settings.default_currency}, stock status, and shipping eligibility/cost/ETA to **{location_label}**.\n"
             f"- Only interact with a site's Ship-to dropdown if the page shows a different country/currency than **{location_label}** / {self.settings.default_currency}.\n"
             "- Exclude items that say they cannot be shipped to the target location.\n"
             "- Always include direct retailer URLs from the pages you visited — NEVER return Google/Vertex redirect URLs "
@@ -547,7 +578,7 @@ class LLMRouter:
         stderr = stderr_bytes.decode("utf-8", errors="replace").strip()
 
         if proc.returncode != 0:
-            detail = stderr or stdout or f"exit code {proc.returncode}"
+            detail = _extract_cli_error(stdout, stderr) or f"exit code {proc.returncode}"
             raise RuntimeError(f"exited with {proc.returncode}: {detail[:300]}")
 
         return stdout

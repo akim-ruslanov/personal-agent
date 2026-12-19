@@ -203,6 +203,7 @@ def build_playwright_mcp_config(
     locale: str,
     timezone: str,
     geolocation: tuple[float, float] | None,
+    output_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Build a headless, Docker-safe, isolated `@playwright/mcp` JSON config."""
     context_options: dict[str, Any] = {
@@ -215,7 +216,7 @@ def build_playwright_mcp_config(
         context_options["geolocation"] = {"latitude": lat, "longitude": lon}
         context_options["permissions"] = ["geolocation"]
 
-    return {
+    config: dict[str, Any] = {
         "browser": {
             "browserName": "chromium",
             "isolated": True,
@@ -225,7 +226,9 @@ def build_playwright_mcp_config(
             },
             "contextOptions": context_options,
         },
+        "console": {"level": "error"},
         "imageResponses": "omit",
+        "filePaths": "absolute",
         "timeouts": {
             "action": 10000,
             "navigation": 30000,
@@ -233,6 +236,9 @@ def build_playwright_mcp_config(
         "ignoreRoots": True,
         "codegen": "none",
     }
+    if output_dir is not None:
+        config["outputDir"] = str(output_dir)
+    return config
 
 
 def stage_browser_mcp_plugin(workdir: Path, settings: Settings) -> list[str]:
@@ -267,11 +273,15 @@ def stage_browser_mcp_plugin(workdir: Path, settings: Settings) -> list[str]:
         encoding="utf-8",
     )
 
+    output_dir = workdir / ".playwright-mcp"
+    output_dir.mkdir(parents=True, exist_ok=True)
+
     config_path = plugin_dir / "playwright-mcp.json"
     mcp_config = build_playwright_mcp_config(
         locale=settings.default_locale,
         timezone=settings.default_timezone,
         geolocation=parse_geolocation(settings.default_geolocation),
+        output_dir=output_dir,
     )
     config_path.write_text(
         json.dumps(mcp_config, indent=2, ensure_ascii=False),

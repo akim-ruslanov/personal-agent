@@ -98,11 +98,13 @@ def test_build_storage_state_seeds_aliexpress_and_merges_custom_file(tmp_path) -
     assert overridden["cookies"][0]["value"].endswith("custom=1")
 
 
-def test_build_playwright_mcp_config() -> None:
+def test_build_playwright_mcp_config(tmp_path) -> None:
+    out_dir = tmp_path / ".playwright-mcp"
     cfg = build_playwright_mcp_config(
         locale="en-CA",
         timezone="America/Vancouver",
         geolocation=(49.2827, -123.1207),
+        output_dir=out_dir,
     )
     assert cfg["browser"]["browserName"] == "chromium"
     assert cfg["browser"]["isolated"] is True
@@ -113,7 +115,10 @@ def test_build_playwright_mcp_config() -> None:
     assert ctx["timezoneId"] == "America/Vancouver"
     assert ctx["geolocation"] == {"latitude": 49.2827, "longitude": -123.1207}
     assert ctx["permissions"] == ["geolocation"]
+    assert cfg["console"] == {"level": "error"}
     assert cfg["imageResponses"] == "omit"
+    assert cfg["filePaths"] == "absolute"
+    assert cfg["outputDir"] == str(out_dir)
     assert cfg["ignoreRoots"] is True
 
 
@@ -148,6 +153,9 @@ def test_stage_browser_mcp_plugin_writes_plugin_and_handles_missing_or_disabled(
 
     pw_cfg = json.loads((plugin_dir / "playwright-mcp.json").read_text())
     assert pw_cfg["browser"]["contextOptions"]["timezoneId"] == "America/Vancouver"
+    assert pw_cfg["filePaths"] == "absolute"
+    assert pw_cfg["outputDir"] == str(workdir / ".playwright-mcp")
+    assert (workdir / ".playwright-mcp").is_dir()
     storage = json.loads((plugin_dir / "storage-state.json").read_text())
     assert storage["cookies"][0]["name"] == "aep_usuc_f"
 

@@ -35,7 +35,8 @@ def test_settings_from_env_uses_defaults_for_blank_values(tmp_path, monkeypatch)
 
     settings = Settings.from_env(env_path=empty_env)
     assert settings.agy_timeout_seconds == 60.0
-    assert settings.agy_research_timeout_seconds == 180.0
+    assert settings.agy_research_timeout_seconds == 300.0
+    assert settings.agy_research_effort == "low"
     assert settings.agy_history_limit == 12
     assert settings.database_path == Path("data/agent.db")
     assert settings.scheduler_poll_seconds == 15.0
